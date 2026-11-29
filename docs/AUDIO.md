@@ -1,4 +1,4 @@
-# Audio processing — increments 1–2
+# Audio processing — increments 1–3
 
 ## Implemented
 
@@ -62,3 +62,11 @@ All 62 local tests passed (55 existing and seven new), with strict TypeScript co
 ### Remaining audio work
 
 Live dual-item reservation and journal accounting, gapless prefetch, true on-air crossfades, better handling of FFprobe/decoder duration differences, professional limiter, microphone capture and ducking, persistent bad-media quarantine, emergency audio, device selection, automatic output recovery, encoder integration and long-running resource tests. Do not treat this increment as complete 24/7 radio software.
+
+## Concurrent prefetch and live crossfade (increment 3)
+
+The live process prepares one speculative next item while the current item plays. previewFollowing simulates completion and selection in a rolled-back transaction, including ad counts, so preparation creates no completed history or advertising charges. The item is claimed again at the actual start. Slow preparation, media errors or stale predictions can still require sequential playback or silence. A skip discards its speculative successor.
+
+Schema v5 allows a primary and an outgoing music-only journal entry. The default live musicFade setting is two seconds (0–5), capped at half of either track. Different songs within the same programme can overlap only if the projected end and actual overlap start both select the same music item. A final song, pending configuration, due speech item or programme boundary suppresses overlap. Speech remains sequential; a ready prefetched item needs no inserted decoder silence. The equal-power mix is emitted in paced blocks with the existing sample ceiling. The outgoing journal entry is completed only after its remaining samples are submitted. The projected song-completion counter is reconciled if an overlap is interrupted. Recovery fences the old owner and marks both incomplete music entries interrupted. A skip requested during the overlap targets the incoming track after the transition.
+
+Verification: all 67 local tests passed with source hygiene, TypeScript compilation and typecheck. Five new tests cover speculative ad accounting, sample-count and mixed-amplitude checks, separate durable entries, premature completion rejection, crash recovery, final-song/pending-config exclusions and sink failure during a mix. The new overlap tests use a deterministic clock and prepared PCM; real-time FFmpeg decoding is covered by the existing wall-clock test. Physical devices, Windows, prolonged operation, and hosted CI remain unverified. A production lookahead limiter, microphone capture/ducking, persistent quarantine, emergency audio, device selection and automatic sink recovery remain pending. No streaming destination is installed.

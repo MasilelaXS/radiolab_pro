@@ -52,64 +52,129 @@ function envelope(buffer,position,frames,fadeIn,fadeOut,skip=false){
   }
   return buffer;
 }
-// Real-time sequential playout. True overlapping crossfades require a separate
-// dual-item journal migration; never acknowledge an outgoing song prematurely.
+// Mix using a single global envelope over multiple paced 20 ms blocks.
+function mix(left,right,offset,total){
+  for(let f=0;f<left.length/FRAME_BYTES;f++){
+    const t=total===1?0.5:(offset+f)/(total-1),a=Math.cos(t*Math.PI/2),b=Math.sin(t*Math.PI/2);
+    for(let c=0;c<2;c++){const i=f*4+c*2;left.writeInt16LE(limit(left.readInt16LE(i)*a+right.readInt16LE(i)*b),i);}
+  }
+  return left;
+}
 export class LivePlayout {
   #skip=false; #running=false; #current=null;
-  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,decoderOptions={}}){
-    if(!Number.isFinite(retryMs)||retryMs<20||retryMs>60000||!Number.isFinite(musicEdge)||musicEdge<0||musicEdge>1)throw Error('Invalid live settings');
-    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,decoderOptions});
+  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,musicFade=2,decoderOptions={}}){
+    if(!Number.isFinite(retryMs)||retryMs<20||retryMs>60000||!Number.isFinite(musicEdge)||musicEdge<0||musicEdge>1||!Number.isFinite(musicFade)||musicFade<0||musicFade>5)throw Error('Invalid live settings');
+    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,musicFade,decoderOptions});
   }
   get current(){return this.#current?{...this.#current}:null;}
   requestSkip(){if(this.#current?.kind!=='music')return false;this.#skip=true;return true;}
   async #idle(ms,signal){for(let i=0;i<Math.ceil(ms/20)&&!signal.aborted;i++)await this.clock.write(silence);}
-  async #prepare(candidate,signal){
-    let settled=false,result,error;
-    const local=new AbortController();const cancel=()=>local.abort(signal.reason);signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
-    const job=Promise.resolve().then(()=>this.decoder(this.library.pathFor(candidate.item.assetId),candidate.item.kind,{...this.decoderOptions,signal:local.signal})).then(async item=>{
-      result=item;
+  #prepare(candidate,signal){
+    const local=new AbortController();const cancel=()=>local.abort(signal.reason);
+    signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
+    const job={candidate,settled:false,result:null,error:null};
+    job.done=Promise.resolve().then(()=>this.decoder(this.library.pathFor(candidate.item.assetId),candidate.item.kind,{...this.decoderOptions,signal:local.signal})).then(async item=>{
+      job.result=item;
       if((await inspectSilence(item)).silent)throw Error('Prepared audio is silent');
-      // FFprobe duration is used for scheduling and accounting. Refuse large discrepancies.
       if(Math.abs(item.frames/SAMPLE_RATE-candidate.item.durationSeconds)>0.05)throw Error('Decoded duration differs from catalogue; reimport media');
-    }).catch(e=>{error=e;}).finally(()=>{settled=true;});
-    try {while(!settled&&!signal.aborted){await this.clock.write(silence);await new Promise(resolve=>setImmediate(resolve));}await job;signal.throwIfAborted();if(error)throw error;return result;}
-    catch(e){local.abort();await job;await result?.dispose();throw e;}
-    finally{signal.removeEventListener('abort',cancel);}
+    }).catch(error=>{job.error=error;}).finally(()=>{job.settled=true;signal.removeEventListener('abort',cancel);});
+    job.dispose=async()=>{local.abort();await job.done;await job.result?.dispose();job.result=null;};
+    return job;
+  }
+  async #awaitPreparation(job,signal){
+    while(!job.settled&&!signal.aborted){await this.clock.write(silence);await new Promise(resolve=>setImmediate(resolve));}
+    signal.throwIfAborted();if(job.error)throw job.error;
+    return job.result;
   }
   async run({signal=new AbortController().signal,maxItems=Infinity}={}){
     if(this.#running)throw Error('Playout already running');
     if(maxItems!==Infinity&&(!Number.isSafeInteger(maxItems)||maxItems<1))throw Error('Invalid item limit');
-    this.#running=true;let handled=0,active,prepared;
+    this.#running=true;let handled=0,active,prepared,job,prefetch,tailPrepared,position=0;
     const stop=new AbortController();const abort=()=>stop.abort(signal.reason);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
     try {
       while(!stop.signal.aborted&&handled<maxItems){
-        let candidate;
-        // A faulted planner waits for operator repair. Ownership/storage faults stop output.
-        const status=this.controller.status();
-        if(status.fault){this.onEvent({type:'blocked',reason:status.fault});await this.#idle(this.retryMs,stop.signal);continue;}
-        candidate=this.controller.preview(this.now());
-        if(!candidate){await this.#idle(this.retryMs,stop.signal);continue;}
-        try{prepared=await this.#prepare(candidate,stop.signal);}
-        catch(error){
-          if(stop.signal.aborted)break;
-          // Sink and database failures must not be interpreted as media failures.
-          if(error.code==='RADIOLAB_SINK')throw error;
+        if(!active){
+          let candidate;
+          // A faulted planner waits for operator repair. Ownership/storage faults stop output.
+          const status=this.controller.status();
+          if(status.fault){await prefetch?.dispose();prefetch=null;this.onEvent({type:'blocked',reason:status.fault});await this.#idle(this.retryMs,stop.signal);continue;}
+          // A speculative candidate has no journal side effects. Revalidate at claim.
+          job=prefetch;prefetch=null;
+          candidate=job?.candidate??this.controller.preview(this.now());
+          if(!candidate){await this.#idle(this.retryMs,stop.signal);continue;}
+          job??=this.#prepare(candidate,stop.signal);
+          try{prepared=await this.#awaitPreparation(job,stop.signal);}
+          catch(error){
+            if(stop.signal.aborted)break;
+            await job.dispose();job=null;
+            // Sink and database failures must not be interpreted as media failures.
+            if(error.code==='RADIOLAB_SINK')throw error;
+            active=this.controller.claim(candidate,this.now());
+            if(active){this.controller.finish(active.playbackId,'failed',this.now());this.onEvent({type:'media-error',item:active,reason:error.message});active=null;handled++;}
+            await this.#idle(this.retryMs,stop.signal);continue;
+          }
           active=this.controller.claim(candidate,this.now());
-          if(active){this.controller.finish(active.playbackId,'failed',this.now());this.onEvent({type:'media-error',item:active,reason:error.message});active=null;handled++;}
-          await this.#idle(this.retryMs,stop.signal);continue;
+          if(!active){await job.dispose();job=null;prepared=null;continue;}
+          // Transfer spool ownership to the current item.
+          job.result=null;job=null;
+          this.#current=active;this.#skip=false;position=0;this.onEvent({type:'start',item:active});
         }
-        active=this.controller.claim(candidate,this.now());
-        if(!active){await prepared.dispose();prepared=null;continue;}
-        this.#current=active;this.#skip=false;this.onEvent({type:'start',item:active});
-        const file=await open(prepared.path,'r');let pos=0,skipped=false;
+        if(handled+1<maxItems&&!stop.signal.aborted&&!this.#skip){
+          const projectedEnd=new Date(Math.max(Date.parse(active.startedAt)+active.durationSeconds*1000,Date.parse(active.startedAt)+prepared.frames/SAMPLE_RATE*1000));
+          const following=this.controller.previewFollowing(active.playbackId,projectedEnd);
+          if(following)prefetch=this.#prepare(following,stop.signal);
+        }
+        const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false;
+        const outgoing=active;
+        let overlap=active.kind==='music'&&prefetch?.candidate.item.kind==='music'&&prefetch.candidate.item.assetId!==active.assetId&&!active.finalSong
+          ?Math.min(Math.round(this.musicFade*SAMPLE_RATE),Math.floor(prepared.frames/2),Math.floor(prefetch.candidate.item.durationSeconds*SAMPLE_RATE/2)):0;
+        if(prepared.frames-overlap<pos)overlap=0;
         try {
           const edge=active.kind==='music'?Math.min(Math.floor(prepared.frames/2),Math.round(this.musicEdge*SAMPLE_RATE)):0;
           while(pos<prepared.frames&&!stop.signal.aborted){
-            const n=Math.min(BLOCK,prepared.frames-pos),buf=await readFrames(file,pos,n);
+            if(overlap&&pos===prepared.frames-overlap&&!this.#skip){
+              // If the prepared item is late or the policy has changed, play sequentially.
+              if(prefetch.settled&&!prefetch.error&&prefetch.result.frames>=overlap*2){
+                const end=new Date(Math.max(Date.parse(outgoing.startedAt)+outgoing.durationSeconds*1000,+this.now()+overlap/SAMPLE_RATE*1000));
+                const incoming=this.controller.claimOverlap(prefetch.candidate,outgoing.playbackId,this.now(),end);
+                if(incoming){
+                  tailPrepared=prepared;prepared=prefetch.result;prefetch.result=null;prefetch=null;
+                  active=incoming;this.#current=incoming;this.#skip=false;position=0;overlapped=true;
+                  this.onEvent({type:'start',item:incoming});
+                  const nextFile=await open(prepared.path,'r');
+                  try{
+                    for(let offset=0;offset<overlap&&!stop.signal.aborted;){
+                      const n=Math.min(BLOCK,overlap-offset);
+                      const mixed=mix(await readFrames(file,pos+offset,n),await readFrames(nextFile,offset,n),offset,overlap);
+                      await this.clock.write(mixed);offset+=n;position=offset;
+                    }
+                  }finally{await nextFile.close();}
+                  if(!stop.signal.aborted){
+                    // The sample clock normally reaches the catalogue duration. If
+                    // rounding leaves it slightly short, deliver more incoming PCM.
+                    const naturalEnd=Date.parse(outgoing.startedAt)+outgoing.durationSeconds*1000;
+                    while(+this.now()<naturalEnd-40&&!stop.signal.aborted&&position<prepared.frames){
+                      const n=Math.min(BLOCK,prepared.frames-position);const extraFile=await open(prepared.path,'r');
+                      try{await this.clock.write(envelope(await readFrames(extraFile,position,n),position,prepared.frames,0,0));}finally{await extraFile.close();}position+=n;
+                    }
+                    if(!stop.signal.aborted){this.controller.finishOverlap(outgoing.playbackId,this.now());this.onEvent({type:'end',item:outgoing,skipped:false,interrupted:false});handled++;}
+                  }
+                  break;
+                }
+              }
+              overlap=0;
+            }
             skipped=this.#skip&&active.kind==='music';
-            await this.clock.write(envelope(buf,pos,prepared.frames,edge,edge,skipped));pos+=n;if(skipped)break;
+            if(skipped)overlap=0;
+            const n=Math.min(BLOCK,prepared.frames-pos,overlap?prepared.frames-overlap-pos:Infinity),buf=await readFrames(file,pos,n);
+            await this.clock.write(envelope(buf,pos,prepared.frames,position?0:edge,overlap?Math.min(edge,overlap):edge,skipped));pos+=n;if(skipped)break;
           }
         } finally {await file.close();}
+        if(overlapped){
+          await tailPrepared.dispose();tailPrepared=null;
+          if(!stop.signal.aborted)continue;
+          this.controller.interrupt(active.playbackId,this.now());active=null;break;
+        }
         if(stop.signal.aborted)this.controller.interrupt(active.playbackId,this.now());
         else if(skipped)this.controller.finish(active.playbackId,'skipped',this.now());
         else {
@@ -119,15 +184,16 @@ export class LivePlayout {
           if(stop.signal.aborted)this.controller.interrupt(active.playbackId,this.now());
           else this.controller.finish(active.playbackId,'completed',this.now());
         }
-        this.onEvent({type:'end',item:active,skipped,interrupted:stop.signal.aborted});active=null;this.#current=null;handled++;
+        this.onEvent({type:'end',item:active,skipped,interrupted:stop.signal.aborted});active=null;this.#current=null;position=0;handled++;
         await prepared.dispose();prepared=null;
+        if(skipped){await prefetch?.dispose();prefetch=null;}
       }
       return {handled};
     } catch(error){
       if(active){this.controller.interrupt(active.playbackId,this.now());active=null;}
       throw error;
     } finally {
-      stop.abort();signal.removeEventListener('abort',abort);this.#current=null;this.#running=false;await prepared?.dispose();this.controller.release();
+      stop.abort();signal.removeEventListener('abort',abort);this.#current=null;this.#running=false;await job?.dispose();await prefetch?.dispose();await tailPrepared?.dispose();await prepared?.dispose();this.controller.release();
     }
   }
 }

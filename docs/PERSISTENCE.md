@@ -40,3 +40,6 @@ Schema v4 stores one validated pending configuration revision. A station with no
 Local operator commands (see OPERATOR.md) use OS-local access and the same storage service, with no unauthenticated network write endpoints. Backup remains offline and must be run only after all station and library writes have stopped. The audio and authenticated management interface are later phases.
 
 Verification: Node 22.16.0, TypeScript 5.8.3 and FFprobe 7.1.5; strict compilation and all 48 local tests passed (42 previous, six new). Windows, clean npm install, browser rendering and hosted CI remain outstanding. Audio adapter integration, overlapping crossfades, continuous output and physical device testing are not part of this phase.
+
+## Schema v5: live music overlaps
+The playback journal supports a primary item plus one outgoing music tail, with a unique open row per slot. Both are tracked durably; no adverts or jingles overlap. The controller validates both projected and actual selection before beginning overlap, and recovery interrupts both unfinished music entries. See AUDIO.md increment 3, which supersedes the earlier single-item journal description. Stop playout before migration or offline backup.

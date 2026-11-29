@@ -1,5 +1,6 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import { AutomationEngine } from '../../../dist/automation-engine/src/index.js';
+import { Scheduler } from '../../../dist/scheduler/src/index.js';
 import { PlaylistRotation } from '../../../dist/playlist-engine/src/index.js';
 
 // Repeat the same random decisions when checking a prepared candidate at its actual start.
@@ -23,6 +24,12 @@ export class PersistentAutomation {
       const engine=new AutomationEngine(station.config,db,random);
       if(state) engine.restore(state.checkpoint);
       if((db.openPlayback()?.id??null)!==(state?.playbackId??null)) throw Error('Unreconciled playback journal');
+      const tail=db.openTail();
+      if(tail){
+        if(!state?.playbackId||engine.playing?.kind!=='music')throw Error('Unreconciled crossfade journal');
+        db.finishPlayback(tail.id,'interrupted',new Date(Math.max(+now,Date.parse(tail.startedAt))));
+        const checkpoint=engine.snapshot();engine.restore({...checkpoint,completedSongs:Math.max(0,checkpoint.completedSongs-1)});
+      }
       if(state?.playbackId) {
         const item=engine.playing; if(!item) throw Error('Checkpoint has no outstanding item');
         const ended=new Date(Math.max(+now,Date.parse(item.startedAt),state.checkpoint.lastTime??0));
@@ -81,15 +88,56 @@ export class PersistentAutomation {
     catch(error){if(error!==rollback)throw error;}
     return result;
   }
+  // Predict the next item after natural completion without committing either play.
+  previewFollowing(playbackId, end) {
+    const seed=randomBytes(4).readUInt32LE(), rollback={}; let result;
+    try {this.#db.atomic(()=>{
+      this.finish(playbackId,'completed',end);
+      const item=this.next(end,seeded(seed));result=item?{seed,item}:null;
+      throw rollback;
+    });} catch(error){if(error!==rollback)throw error;}
+    return result;
+  }
   claim(preview,now=new Date()) {
     if(!preview||!Number.isInteger(preview.seed)||!preview.item)throw Error('Invalid preparation');
     const rollback={};
     try{return this.#db.atomic(()=>{if(this.#db.openPlayback())throw Error('Cannot claim while a play is active');const item=this.next(now,seeded(preview.seed));if(!item||!same(item,preview.item))throw rollback;return item;});}
     catch(error){if(error===rollback)return null;throw error;}
   }
+  // Only music can overlap, and only when both the start and natural end of
+  // the outgoing track predict the same next music item. No ads or intros overlap.
+  claimOverlap(preview,outgoingId,now,end) {
+    return this.#db.atomic(()=>{
+      const station=this.#db.loadStation(),state=this.#db.loadAutomation();
+      if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision)throw Error('Station ownership or configuration changed');
+      const cp=state.checkpoint,old=cp.outstanding;
+      if(!preview||preview.item?.kind!=='music'||!Number.isInteger(preview.seed)||!old||old.kind!=='music'||old.finalSong||state.playbackId!==outgoingId||this.#db.openTail()||this.#db.loadPending()||this.#db.pendingJingle()||cp.fault||cp.owedJingle||+now<(cp.lastTime??0)||+end-+now<=0||+end-+now>5000||+end<Date.parse(old.startedAt)+old.durationSeconds*1000-50)return null;
+      const scheduler=new Scheduler(station.config.slots,station.config.timezone);
+      const occurrence=scheduler.resolve(now);
+      if((occurrence&&occurrence.key!==cp.key)||scheduler.willHandover(now,(+end-+now)/1000,cp.key))return null;
+      const plan=at=>{
+        const engine=new AutomationEngine(station.config,this.#db,seeded(preview.seed));
+        engine.restore({...cp,outstanding:null,completedSongs:cp.completedSongs+1,afterSong:true,breakAds:[]});
+        const item=engine.next(at);return {engine,item};
+      };
+      const future=plan(end),actual=plan(now);
+      if(!actual.item||!same(actual.item,preview.item)||!same(future.item,preview.item)||actual.item.playlistId!==old.playlistId||actual.item.assetId===old.assetId||actual.engine.snapshot().key!==cp.key)return null;
+      const id=this.#db.beginOverlap(outgoingId,actual.item);
+      this.#db.saveAutomation(this.#owner,station.revision,actual.engine.snapshot(),id);
+      return {...actual.item,playbackId:id};
+    });
+  }
+  finishOverlap(outgoingId,now=new Date()) {
+    return this.#run(engine=>{
+      if(this.#db.openTail()?.id!==outgoingId||engine.playing?.kind!=='music')throw Error('Unknown outgoing song');
+      this.#db.finishPlayback(outgoingId,'completed',now);
+    });
+  }
   interrupt(playbackId,now=new Date()) {
     return this.#run((engine,state)=>{
       if(!playbackId||state.playbackId!==playbackId||!engine.playing)throw Error('Unknown or stale durable playback ID');
+      const tail=this.#db.openTail();
+      if(tail){this.#db.finishPlayback(tail.id,'interrupted',now);const cp=engine.snapshot();engine.restore({...cp,completedSongs:Math.max(0,cp.completedSongs-1)});}
       this.#db.finishPlayback(playbackId,'interrupted',now);
       engine.finish(engine.playing.token,'failed',now);engine.clearFault();state.playbackId=null;
     });
@@ -97,6 +145,7 @@ export class PersistentAutomation {
   finish(playbackId,outcome,now=new Date()) {
     return this.#run((engine,state)=>{
       if(!playbackId||state.playbackId!==playbackId||!engine.playing) throw Error('Unknown or stale durable playback ID');
+      if(this.#db.openTail())throw Error('Finish outgoing overlap first');
       engine.finish(engine.playing.token,outcome,now);
       this.#db.finishPlayback(playbackId,outcome,now);
       state.playbackId=null;
