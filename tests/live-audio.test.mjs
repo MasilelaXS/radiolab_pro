@@ -65,3 +65,10 @@ test('final song and pending configuration prohibit live overlap',async t=>{
 test('sink failure during mixed audio interrupts both journal entries',async t=>{
  const {s,decoder,music,other}=await station(t);twoSongs(s,music,other);let ms=+at('08:00:00'),fail=false;const clock=new PcmClock({write:async()=>{if(fail)throw Error('broken');}},{monotonic:()=>ms,wait:async n=>{ms+=n;}});const live=new LivePlayout({controller:s.createAutomation(),library:s.library,decoder,clock,now:()=>new Date(ms),musicFade:0.2,onEvent:e=>{if(e.type==='start'&&e.item.assetId===other)fail=true;}});await assert.rejects(live.run({maxItems:3}),/sink failed/);assert.equal(s.db.history().filter(x=>x.outcome==='interrupted').length,2);assert.equal(s.db.openTail(),null);assert.equal(s.db.openPlayback(),null);assert.equal(s.status().plannerOwned,false);
 });
+test('presenter mix runs in live output without modifying advert or jingle accounting',async t=>{
+ const {s,decoder}=await station(t,{ads:true});const {PresenterMixer}=await import('../packages/audio-engine/src/index.mjs');const presenter=new PresenterMixer({attackMs:1});presenter.setMuted(false);
+ let ms=+at('08:50:00'),kind='idle',musicPeak=0,speechFrames=0;const voice=Buffer.alloc(3840);for(let i=0;i<voice.length;i+=2)voice.writeInt16LE(7000,i);
+ const clock=new PcmClock({write:async b=>{if(kind==='music'){for(let i=0;i<b.length;i+=2)musicPeak=Math.max(musicPeak,Math.abs(b.readInt16LE(i)));}else if(['advert','intro','jingle'].includes(kind)){for(let i=0;i<b.length;i+=2)assert.equal(b.readInt16LE(i),5000);speechFrames+=b.length/4;}presenter.microphone.push(voice);}},{monotonic:()=>ms,wait:async n=>{ms+=n;}});
+ const live=new LivePlayout({controller:s.createAutomation(),library:s.library,decoder,clock,now:()=>new Date(ms),presenter,onEvent:e=>{if(e.type==='start'){kind=e.item.kind;presenter.microphone.push(voice);}else if(e.type==='end')kind='idle';}});
+ await live.run({maxItems:4});assert.ok(musicPeak>7000);assert.equal(speechFrames,3*48000);assert.equal(s.db.count('ad','2026-11-29'),1);assert.equal(s.db.pendingJingle(),null);assert.equal(s.db.history().length,4);
+});

@@ -44,31 +44,34 @@ async function readFrames(file,position,frames){
   while(offset<b.length){const r=await file.read(b,offset,b.length-offset,position*FRAME_BYTES+offset);if(!r.bytesRead)throw Error('Truncated prepared audio');offset+=r.bytesRead;}
   return b;
 }
-function envelope(buffer,position,frames,fadeIn,fadeOut,skip=false){
+function envelope(buffer,position,frames,fadeIn,fadeOut,skip=false,floating=false){
+  const result=floating?new Float32Array(buffer.length/2):buffer;
   for(let i=0;i<buffer.length/FRAME_BYTES;i++){
     const p=position+i;
     const gain=Math.min(1,fadeIn?p/Math.max(1,fadeIn-1):1,fadeOut?(frames-1-p)/Math.max(1,fadeOut-1):1,skip?1-i/Math.max(1,buffer.length/FRAME_BYTES-1):1);
-    for(let c=0;c<2;c++){const o=i*4+c*2;buffer.writeInt16LE(limit(buffer.readInt16LE(o)*gain),o);}
+    for(let c=0;c<2;c++){const o=i*4+c*2;const value=buffer.readInt16LE(o)*gain;if(floating)result[o/2]=value;else buffer.writeInt16LE(limit(value),o);}
   }
-  return buffer;
+  return result;
 }
 // Mix using a single global envelope over multiple paced 20 ms blocks.
-function mix(left,right,offset,total){
+function mix(left,right,offset,total,floating=false){
+  const result=floating?new Float32Array(left.length/2):left;
   for(let f=0;f<left.length/FRAME_BYTES;f++){
     const t=total===1?0.5:(offset+f)/(total-1),a=Math.cos(t*Math.PI/2),b=Math.sin(t*Math.PI/2);
-    for(let c=0;c<2;c++){const i=f*4+c*2;left.writeInt16LE(limit(left.readInt16LE(i)*a+right.readInt16LE(i)*b),i);}
+    for(let c=0;c<2;c++){const i=f*4+c*2;const value=left.readInt16LE(i)*a+right.readInt16LE(i)*b;if(floating)result[i/2]=value;else left.writeInt16LE(limit(value),i);}
   }
-  return left;
+  return result;
 }
 export class LivePlayout {
   #skip=false; #running=false; #current=null;
-  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,musicFade=2,decoderOptions={}}){
+  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,musicFade=2,decoderOptions={},presenter=null}){
     if(!Number.isFinite(retryMs)||retryMs<20||retryMs>60000||!Number.isFinite(musicEdge)||musicEdge<0||musicEdge>1||!Number.isFinite(musicFade)||musicFade<0||musicFade>5)throw Error('Invalid live settings');
-    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,musicFade,decoderOptions});
+    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,musicFade,decoderOptions,presenter});
   }
   get current(){return this.#current?{...this.#current}:null;}
   requestSkip(){if(this.#current?.kind!=='music')return false;this.#skip=true;return true;}
-  async #idle(ms,signal){for(let i=0;i<Math.ceil(ms/20)&&!signal.aborted;i++)await this.clock.write(silence);}
+  async #write(buffer,kind){await this.clock.write(this.presenter?this.presenter.process(buffer,kind):buffer);}
+  async #idle(ms,signal){for(let i=0;i<Math.ceil(ms/20)&&!signal.aborted;i++)await this.#write(silence,'idle');}
   #prepare(candidate,signal){
     const local=new AbortController();const cancel=()=>local.abort(signal.reason);
     signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
@@ -82,7 +85,7 @@ export class LivePlayout {
     return job;
   }
   async #awaitPreparation(job,signal){
-    while(!job.settled&&!signal.aborted){await this.clock.write(silence);await new Promise(resolve=>setImmediate(resolve));}
+    while(!job.settled&&!signal.aborted){await this.#write(silence,'idle');await new Promise(resolve=>setImmediate(resolve));}
     signal.throwIfAborted();if(job.error)throw job.error;
     return job.result;
   }
@@ -145,8 +148,8 @@ export class LivePlayout {
                   try{
                     for(let offset=0;offset<overlap&&!stop.signal.aborted;){
                       const n=Math.min(BLOCK,overlap-offset);
-                      const mixed=mix(await readFrames(file,pos+offset,n),await readFrames(nextFile,offset,n),offset,overlap);
-                      await this.clock.write(mixed);offset+=n;position=offset;
+                      const mixed=mix(await readFrames(file,pos+offset,n),await readFrames(nextFile,offset,n),offset,overlap,!!this.presenter);
+                      await this.#write(mixed,'music');offset+=n;position=offset;
                     }
                   }finally{await nextFile.close();}
                   if(!stop.signal.aborted){
@@ -155,7 +158,7 @@ export class LivePlayout {
                     const naturalEnd=Date.parse(outgoing.startedAt)+outgoing.durationSeconds*1000;
                     while(+this.now()<naturalEnd-40&&!stop.signal.aborted&&position<prepared.frames){
                       const n=Math.min(BLOCK,prepared.frames-position);const extraFile=await open(prepared.path,'r');
-                      try{await this.clock.write(envelope(await readFrames(extraFile,position,n),position,prepared.frames,0,0));}finally{await extraFile.close();}position+=n;
+                      try{await this.#write(envelope(await readFrames(extraFile,position,n),position,prepared.frames,0,0,false,!!this.presenter),'music');}finally{await extraFile.close();}position+=n;
                     }
                     if(!stop.signal.aborted){this.controller.finishOverlap(outgoing.playbackId,this.now());this.onEvent({type:'end',item:outgoing,skipped:false,interrupted:false});handled++;}
                   }
@@ -167,7 +170,7 @@ export class LivePlayout {
             skipped=this.#skip&&active.kind==='music';
             if(skipped)overlap=0;
             const n=Math.min(BLOCK,prepared.frames-pos,overlap?prepared.frames-overlap-pos:Infinity),buf=await readFrames(file,pos,n);
-            await this.clock.write(envelope(buf,pos,prepared.frames,position?0:edge,overlap?Math.min(edge,overlap):edge,skipped));pos+=n;if(skipped)break;
+            await this.#write(envelope(buf,pos,prepared.frames,position?0:edge,overlap?Math.min(edge,overlap):edge,skipped,!!this.presenter),active.kind);pos+=n;if(skipped)break;
           }
         } finally {await file.close();}
         if(overlapped){
@@ -180,7 +183,7 @@ export class LivePlayout {
         else {
           // Pad small decoder/probe rounding differences; never complete a play early.
           const end=Date.parse(active.startedAt)+active.durationSeconds*1000;
-          while(+this.now()<end-40&&!stop.signal.aborted)await this.clock.write(silence);
+          while(+this.now()<end-40&&!stop.signal.aborted)await this.#write(silence,'idle');
           if(stop.signal.aborted)this.controller.interrupt(active.playbackId,this.now());
           else this.controller.finish(active.playbackId,'completed',this.now());
         }

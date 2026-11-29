@@ -1,4 +1,4 @@
-# Audio processing — increments 1–3
+# Audio processing — increments 1–4
 
 ## Implemented
 
@@ -70,3 +70,20 @@ The live process prepares one speculative next item while the current item plays
 Schema v5 allows a primary and an outgoing music-only journal entry. The default live musicFade setting is two seconds (0–5), capped at half of either track. Different songs within the same programme can overlap only if the projected end and actual overlap start both select the same music item. A final song, pending configuration, due speech item or programme boundary suppresses overlap. Speech remains sequential; a ready prefetched item needs no inserted decoder silence. The equal-power mix is emitted in paced blocks with the existing sample ceiling. The outgoing journal entry is completed only after its remaining samples are submitted. The projected song-completion counter is reconciled if an overlap is interrupted. Recovery fences the old owner and marks both incomplete music entries interrupted. A skip requested during the overlap targets the incoming track after the transition.
 
 Verification: all 67 local tests passed with source hygiene, TypeScript compilation and typecheck. Five new tests cover speculative ad accounting, sample-count and mixed-amplitude checks, separate durable entries, premature completion rejection, crash recovery, final-song/pending-config exclusions and sink failure during a mix. The new overlap tests use a deterministic clock and prepared PCM; real-time FFmpeg decoding is covered by the existing wall-clock test. Physical devices, Windows, prolonged operation, and hosted CI remain unverified. A production lookahead limiter, microphone capture/ducking, persistent quarantine, emergency audio, device selection and automatic sink recovery remain pending. No streaming destination is installed.
+
+## Presenter audio and final-stage limiter (increment 4)
+
+The live CLI installs PresenterMixer even with no microphone. Music envelopes and crossfade sums stay in floating-point sample units until the final mixer; this avoids clipping the crossfade before applying gain reduction. A stereo-linked, sample-peak limiter anticipates peaks up to 5 ms within the current block (up to 20 ms), has a -1 dBFS ceiling and 100 ms release by default. It preserves the exact number of samples and adds no delayed frames. It does not look ahead across block boundaries or guarantee an oversampled true-peak ceiling. The offline preview retains its previous renderer.
+
+Microphone capture is optional: FFmpeg DirectShow on Windows, PulseAudio on Linux. Windows device names can be listed with:
+
+```powershell
+npm run playout -- --devices
+npm run playout -- --listen --mic "Microphone (USB Audio Device)" --mic-gain=0 --duck-db=-15
+```
+
+Replace the device name with a discovered name. Specifying a microphone opens the device but keeps its contribution muted unless --mic-on is explicitly supplied or the operator types m and Enter. Use headphones to avoid speaker feedback. In speaker mode, m toggles microphone mute, + or - followed by Enter adjusts microphone gain by 1 dB, and s skips a song. In raw PCM mode, use --mic-on explicitly if microphone audio is desired; there are no keyboard controls. Linux accepts --mic default or an explicit PulseAudio source. FFmpeg builds must include the appropriate capture backend.
+
+The microphone is mixed over music only, never over adverts, introductions, jingles or idle output. The voice detector uses block RMS, threshold -38 dBFS; music is ducked by up to 15 dB with 40 ms attack and 350 ms release. The gain range is -24 to +18 dB; ducking is configurable from -36 to 0 dB. The microphone buffer defaults to 250 ms, discards old frames on overflow and supplies silence on underrun. Capture failure mutes and clears the buffer without stopping the radio; automatic microphone reconnection is not implemented. Speaker output continues to use the operating system default device through FFplay. Explicit output-device enumeration/selection and physical-device latency/feedback testing remain pending.
+
+Verification: 74 local tests passed (67 previous, seven new), along with source hygiene, TypeScript typecheck and compile, using Node 22.16.0, TypeScript 5.8.3 and FFmpeg 7.1.5. New tests cover bounded microphone buffers, sample-peak anticipation and stereo linkage, voice ducking/release and gain, speech protection, DirectShow log parsing, simulated capture failure and presenter mixing through the persistent live playout sequence. No physical microphone or audio output hardware was available. Windows capture and hosted CI remain unverified. Persistent quarantine, emergency fallback, automatic output recovery, output-device selection and prolonged stability tests remain outstanding.
