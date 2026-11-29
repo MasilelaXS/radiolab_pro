@@ -4,7 +4,7 @@ Windows-first radio automation and multi-platform live broadcasting software.
 
 ## Foundation build
 
-Install Node.js 22 with npm 10. In a terminal:
+Install Node.js 22 with npm 10 and FFmpeg/FFprobe on PATH (required for the media tests). In a terminal:
 
 ```sh
 npm ci
@@ -35,3 +35,5 @@ The repository is public. Never commit music, adverts, jingles, database files, 
 See [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [foundation checklist](docs/FOUNDATION.md) and [design system](docs/DESIGN_SYSTEM.md).
 
 The automation decision engine now coordinates scheduling, playlist rotation, jingles and campaign pacing. See [automation engine](docs/AUTOMATION.md). It is not yet connected to durable storage or an audio adapter; the startup screen remains a local health check. There is no audio decoding, ad playout, or live streaming yet.
+
+The new [database and music library modules](docs/PERSISTENCE.md) provide local SQLite persistence and validated media import. The host is not yet connected to them; see the remaining integration work in that document.

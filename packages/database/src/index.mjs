@@ -1,0 +1,144 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+
+const kinds = ['music', 'jingle', 'advert'];
+const iso = value => new Date(value).toISOString();
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const digestPattern = /^[a-f0-9]{64}$/;
+function dateOnly(value) {
+  if (typeof value !== 'string' || !datePattern.test(value) || iso(value + 'T00:00:00Z').slice(0, 10) !== value) throw Error('Invalid local date');
+  return value;
+}
+function dayFormatter(timezone) {
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return value => { const p = Object.fromEntries(f.formatToParts(new Date(value)).map(x => [x.type, x.value])); return dateOnly(`${p.year}-${p.month}-${p.day}`); };
+}
+function required(value, name) {
+  if (typeof value !== 'string' || !value.trim()) throw Error(`Missing ${name}`);
+  return value;
+}
+function plain(row) { return row ? { ...row } : null; }
+
+export class RadioDatabase {
+  #db;
+  #localDay;
+  #timezone;
+  constructor(path, timezone = 'Africa/Johannesburg') {
+    this.#localDay = dayFormatter(timezone); this.#timezone = timezone;
+    this.#db = new DatabaseSync(path);
+    try {
+      this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      this.#transaction(() => {
+        const version = this.#db.prepare('PRAGMA user_version').get().user_version;
+        if (version > 1) throw Error('Database was created by a newer application');
+        if (version === 0) this.#db.exec(`
+          CREATE TABLE station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+          CREATE TABLE assets (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('music','jingle','advert')),
+            sha256 TEXT NOT NULL, filename TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT NOT NULL,
+            durationSeconds REAL NOT NULL CHECK(durationSeconds>0 AND durationSeconds<=86400),
+            bytes INTEGER NOT NULL CHECK(bytes>0), importedAt TEXT NOT NULL, UNIQUE(kind,sha256)
+          ) STRICT;
+          CREATE TABLE station_config (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))) STRICT;
+          CREATE TABLE ad_plays (campaignId TEXT NOT NULL, startedAt TEXT NOT NULL, completedAt TEXT NOT NULL, localDate TEXT NOT NULL, PRIMARY KEY(campaignId,startedAt)) STRICT;
+          CREATE INDEX ad_plays_day ON ad_plays(campaignId,localDate);
+          CREATE TABLE playback (
+            id TEXT PRIMARY KEY, assetId TEXT NOT NULL REFERENCES assets(id), playlistId TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('music','intro','jingle','advert')), campaignId TEXT,
+            startedAt TEXT NOT NULL, completedAt TEXT, outcome TEXT CHECK(outcome IN ('completed','failed','skipped','interrupted')),
+            postAdJingleId TEXT REFERENCES assets(id), afterAdId TEXT REFERENCES playback(id), settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0,1))
+          ) STRICT;
+          CREATE UNIQUE INDEX one_open_play ON playback((1)) WHERE outcome IS NULL;
+          CREATE INDEX playback_time ON playback(startedAt);
+          PRAGMA user_version=1;
+        `);
+        this.#db.prepare('INSERT OR IGNORE INTO station_meta VALUES (?,?)').run('timezone', timezone);
+        if (this.#db.prepare('SELECT value FROM station_meta WHERE key=?').get('timezone').value !== timezone) throw Error('Station timezone differs from stored ledger timezone');
+      });
+    } catch (error) { this.#db.close(); throw error; }
+  }
+  #transaction(fn) {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.#db.exec('COMMIT'); return result; }
+    catch (error) { this.#db.exec('ROLLBACK'); throw error; }
+  }
+  close() { this.#db.close(); }
+  addAsset(asset) {
+    const { kind, sha256, filename, title, artist, durationSeconds, bytes } = asset;
+    if (!kinds.includes(kind) || !digestPattern.test(sha256) || !new RegExp(`^${kind}-${sha256}\\.[a-z0-9]+$`).test(filename) || !Number.isFinite(durationSeconds) || durationSeconds<=0 || durationSeconds>86400 || !Number.isSafeInteger(bytes) || bytes<=0 || typeof artist!=='string') throw Error('Invalid asset metadata');
+    required(title, 'title');
+    return this.#transaction(() => {
+      const existing = this.findAsset(kind, sha256); if (existing) return existing;
+      const id = randomUUID();
+      this.#db.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)').run(id,kind,sha256,filename,title,artist,durationSeconds,bytes,new Date().toISOString());
+      return this.getAsset(id);
+    });
+  }
+  findAsset(kind, sha256) { return plain(this.#db.prepare('SELECT * FROM assets WHERE kind=? AND sha256=?').get(kind,sha256)); }
+  getAsset(id) { return plain(this.#db.prepare('SELECT * FROM assets WHERE id=?').get(id)); }
+  listAssets({ kind = null, search = '', limit = 100, offset = 0 } = {}) {
+    if (kind !== null && !kinds.includes(kind) || typeof search !== 'string' || !Number.isSafeInteger(limit) || limit<1 || limit>500 || !Number.isSafeInteger(offset) || offset<0) throw Error('Invalid library query');
+    return this.#db.prepare('SELECT * FROM assets WHERE (? IS NULL OR kind=?) AND (instr(lower(title),lower(?))>0 OR instr(lower(artist),lower(?))>0 OR ?=\'\') ORDER BY title COLLATE NOCASE,id LIMIT ? OFFSET ?').all(kind,kind,search,search,search,limit,offset).map(plain);
+  }
+  #engineAssets() { return this.#db.prepare('SELECT id,kind,durationSeconds FROM assets').all().map(plain); }
+  loadStation() {
+    const row = this.#db.prepare('SELECT revision,body FROM station_config WHERE id=1').get();
+    return row ? { revision: row.revision, config: { ...JSON.parse(row.body), assets: this.#engineAssets() } } : null;
+  }
+  saveStation(config, expectedRevision, validate) {
+    if (typeof validate !== 'function' || config.timezone !== this.#timezone) throw Error('Station validator and matching timezone required');
+    return this.#transaction(() => {
+      const revision = this.loadStation()?.revision ?? 0;
+      if (revision !== expectedRevision) throw Error('Station configuration changed; reload before saving');
+      const { assets: _ignored, ...body } = config;
+      const clean = JSON.parse(JSON.stringify(body));
+      validate({ ...clean, assets: this.#engineAssets() });
+      this.#db.prepare('INSERT INTO station_config VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,body=excluded.body').run(revision+1,JSON.stringify(clean));
+      return this.loadStation();
+    });
+  }
+  count(campaignId, date) { return this.#db.prepare('SELECT count(*) AS n FROM ad_plays WHERE campaignId=? AND localDate=?').get(campaignId,dateOnly(date)).n; }
+  record({ campaignId, startedAt, completedAt }) {
+    required(campaignId, 'campaign ID'); const start=iso(startedAt), end=iso(completedAt);
+    if (end <= start) throw Error('Invalid ad playback interval');
+    const result=this.#db.prepare('INSERT OR IGNORE INTO ad_plays VALUES (?,?,?,?)').run(campaignId,start,end,this.#localDay(start));
+    if (!result.changes && this.#db.prepare('SELECT completedAt FROM ad_plays WHERE campaignId=? AND startedAt=?').get(campaignId,start).completedAt!==end) throw Error('Conflicting ad completion');
+  }
+  pendingJingle() { return plain(this.#db.prepare("SELECT id,postAdJingleId FROM playback WHERE kind='advert' AND outcome IS NOT NULL AND settled=0 ORDER BY startedAt LIMIT 1").get()); }
+  beginPlayback(item, { postAdJingleId = null, afterAdId = null } = {}) {
+    return this.#transaction(() => {
+      const asset=this.getAsset(item.assetId), kind=item.kind;
+      if (!asset || asset.kind!==(kind==='intro'?'jingle':kind)) throw Error('Unknown or incompatible playback asset');
+      required(item.playlistId,'playlist ID');
+      if (kind==='advert') { required(item.campaignId,'campaign ID'); if(this.getAsset(postAdJingleId)?.kind!=='jingle') throw Error('Advert requires a post-ad jingle'); }
+      else if (postAdJingleId!==null || item.campaignId!=null) throw Error('Unexpected ad fields');
+      const owed=this.pendingJingle();
+      if (owed ? kind!=='jingle' || afterAdId!==owed.id || item.assetId!==owed.postAdJingleId : afterAdId!==null) throw Error('Outstanding post-ad jingle must play next');
+      const id=randomUUID();
+      this.#db.prepare('INSERT INTO playback(id,assetId,playlistId,kind,campaignId,startedAt,postAdJingleId,afterAdId) VALUES(?,?,?,?,?,?,?,?)').run(id,item.assetId,item.playlistId,kind,item.campaignId??null,iso(item.startedAt),postAdJingleId,afterAdId);
+      return id;
+    });
+  }
+  finishPlayback(id, outcome, endedAt) {
+    if (!['completed','failed','skipped','interrupted'].includes(outcome)) throw Error('Invalid playback outcome');
+    return this.#transaction(() => {
+      const p=this.#db.prepare('SELECT * FROM playback WHERE id=?').get(id); if(!p) throw Error('Unknown playback ID');
+      const end=iso(endedAt);
+      if (p.outcome!==null) { if(p.outcome===outcome && p.completedAt===end) return; throw Error('Playback already finalised'); }
+      if(end<p.startedAt || (outcome==='skipped' && p.kind!=='music')) throw Error('Invalid playback completion');
+      if(outcome==='completed' && Date.parse(end)<Date.parse(p.startedAt)+this.getAsset(p.assetId).durationSeconds*1000-50) throw Error('Premature completion');
+      this.#db.prepare('UPDATE playback SET outcome=?,completedAt=? WHERE id=?').run(outcome,end,id);
+      if(p.kind==='advert' && outcome==='completed') this.record({campaignId:p.campaignId,startedAt:p.startedAt,completedAt:end});
+      if(p.afterAdId && outcome==='completed') this.#db.prepare('UPDATE playback SET settled=1 WHERE id=?').run(p.afterAdId);
+    });
+  }
+  recoverInterrupted(now = new Date()) {
+    const open=this.#db.prepare('SELECT id,startedAt FROM playback WHERE outcome IS NULL').get();
+    if(open) this.finishPlayback(open.id,'interrupted',new Date(Math.max(+new Date(now),Date.parse(open.startedAt))));
+    return this.pendingJingle();
+  }
+  history(limit=100, offset=0) {
+    if(!Number.isSafeInteger(limit)||limit<1||limit>500||!Number.isSafeInteger(offset)||offset<0) throw Error('Invalid history query');
+    return this.#db.prepare('SELECT * FROM playback ORDER BY startedAt DESC,id LIMIT ? OFFSET ?').all(limit,offset).map(plain);
+  }
+}
