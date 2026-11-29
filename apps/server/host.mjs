@@ -1,10 +1,12 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { workspaceRoute } from './workspace.mjs';
+import { createMediaRoutes } from './media.mjs';
 const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/media.mjs', ['media.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
@@ -18,15 +20,20 @@ export async function createHost(config, station) {
   for (const [url, [file, type]] of routes) {
     assets.set(url, { type, body: await readFile(new URL(`../web/${file}`, import.meta.url)) });
   }
-  return createServer((req, res) => {
+  const mediaRoute=createMediaRoutes(station);
+  return createServer(async (req, res) => {
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
       res.end(req.method === 'HEAD' ? undefined : body);
     };
     const allowedHost = `127.0.0.1:${res.socket.localPort}`;
     if (req.headers.host !== allowedHost) return send(403, 'text/plain', 'Forbidden');
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
     const json=(status,body)=>send(status,'application/json; charset=utf-8',JSON.stringify(body));
+    try {
+      const result=await mediaRoute(req,new URL(req.url,'http://'+allowedHost),'http://'+allowedHost);
+      if(result)return json(result.status,result.body);
+    }catch{return json(503,{error:'Media service unavailable'});}
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
     if (req.url === '/api/v1/health') {
       return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed' });
     }
