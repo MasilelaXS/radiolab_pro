@@ -1,4 +1,4 @@
-# Audio processing — increment 1
+# Audio processing — increments 1–2
 
 ## Implemented
 
@@ -36,3 +36,29 @@ Open the resulting WAV in a player. Preview accepts 1–10 clips and at most 30 
 Seven new tests passed on Linux, Node 22.16.0 and FFmpeg 7.1.5: real WAV decoding, bad input/duration/cancellation, exact overlap and peak ceiling, speech frame preservation, silence analysis, async ordered PCM and truncated input, and offline WAV preview including overwrite protection. The previous 48 regression tests were not rerun in this increment. Windows and hosted CI remain outstanding.
 
 The persistent controller currently permits a single outstanding item. Before connecting true overlapping playout, implement reservation/lookahead and transactional tracking of outgoing/incoming items, actual start/finish timing and schedule/ad boundary constraints. Real-time PCM pacing, audio sink/device output, microphone capture and ducking, manual skip, continuous encoder integration, fallback and automatic recovery, lookahead limiter, full format/loudness checks and long-running tests are still pending. No broadcast engine is running; the host and persistent journal were not modified. Do not mark the audio phase complete.
+
+## Real-time sequential playout (increment 2)
+
+The local playout process now connects the persistent controller, library, FFmpeg decoder and a single paced PCM sink. The controller previews the next item in a rolled-back transaction, prepares the media, then re-evaluates the selection at the actual start time using a repeatable random seed. If the scheduled programme, eligibility or selected item has changed, the preview is discarded without accounting for playback. The journal records a durable ID only on claim. Completion follows delivery of the entire PCM sequence to the local sink, not merely successful decoding. This is local playout accounting, not proof of delivery to a remote audience or physical speaker.
+
+The monotonic PCM clock emits 20 ms blocks, honours sink backpressure and stops on sink failure or timeout. Silence is emitted while decoding, when no programme is available, or while waiting after a media failure/fault. These pauses can be audible: live gapless lookahead and overlapping crossfades are NOT implemented. Music has a short 0.3-second edge fade; spoken items remain sequential and retain their frames. Fully silent sources and decoded/catalogue duration discrepancies above 50 ms are rejected. Failed media is reported and retried according to the existing planner and a five-second delay; permanent quarantine and emergency fallback audio remain pending. Mandatory jingle failures block normal programme output. On controlled stop or sink error an active item is interrupted, not counted as completed, and outstanding ad obligations persist.
+
+### Listen locally
+
+Install FFmpeg, FFprobe and FFplay on PATH. Configure a station with authorised imported audio first (see OPERATOR.md). In a terminal:
+
+```powershell
+npm run playout -- --listen
+```
+
+This uses a single FFplay child for the duration of the process. It uses actual station playback accounting, including advertisement counts, so use a separate RADIOLAB_DATA_DIR and test campaigns for auditioning. Type s and Enter to skip music (not ads or jingles); Ctrl+C stops. After a crash, explicitly pass --recover only once the previous player/encoder process is stopped. A clean stop releases ownership. The local web host may be run separately for its existing read-only status endpoint.
+
+For machine-readable raw PCM (48 kHz, stereo, s16le) build first, then run `node apps/server/playout-main.mjs --pcm` directly under a binary-safe process supervisor. Do not use npm script output as a raw PCM pipe. Logs go to stderr. No remote streaming destination is implemented.
+
+### Verification
+
+All 62 local tests passed (55 existing and seven new), with strict TypeScript compile/typecheck on Node 22.16.0 and FFmpeg 7.1.5. New tests cover preview rollback, schedule/advert changes during preparation, paced sequences, music skip, sink failure, write timeout and a real imported WAV played on a wall clock into a test sink. The offline renderer tests still pass. Speaker output, physical Windows devices, long-running operation and hosted CI are unverified. The actual host remains read-only; no new remote endpoints were added.
+
+### Remaining audio work
+
+Live dual-item reservation and journal accounting, gapless prefetch, true on-air crossfades, better handling of FFprobe/decoder duration differences, professional limiter, microphone capture and ducking, persistent bad-media quarantine, emergency audio, device selection, automatic output recovery, encoder integration and long-running resource tests. Do not treat this increment as complete 24/7 radio software.

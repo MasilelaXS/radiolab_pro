@@ -1,7 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { AutomationEngine } from '../../../dist/automation-engine/src/index.js';
 import { PlaylistRotation } from '../../../dist/playlist-engine/src/index.js';
 
+// Repeat the same random decisions when checking a prepared candidate at its actual start.
+function seeded(seed) {
+  let n=seed>>>0;
+  return ()=>{n=(n+0x6D2B79F5)>>>0;let t=Math.imul(n^(n>>>15),1|n);t^=t+Math.imul(t^(t>>>7),61|t);return ((t^(t>>>14))>>>0)/4294967296;};
+}
+const same=(a,b)=>a?.assetId===b?.assetId&&a?.kind===b?.kind&&a?.playlistId===b?.playlistId&&a?.campaignId===b?.campaignId&&a?.token===b?.token;
 // The caller must stop the previous audio process before requesting explicit takeover.
 export class PersistentAutomation {
   #owner=randomUUID();
@@ -46,19 +52,19 @@ export class PersistentAutomation {
     }
     return engine.snapshot();
   }
-  #run(fn, applyPending=false) {
+  #run(fn, applyPending=false, random=this.#random) {
     return this.#db.atomic(()=>{
       if(applyPending) this.#db.applyPending(this.#owner,(old,next,checkpoint)=>this.#migrate(old,next,checkpoint));
       const station=this.#db.loadStation(), state=this.#db.loadAutomation();
       if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision) throw Error('Station ownership or configuration changed');
-      const engine=new AutomationEngine(station.config,this.#db,this.#random);
+      const engine=new AutomationEngine(station.config,this.#db,random);
       engine.restore(state.checkpoint);
       const result=fn(engine,state);
       this.#db.saveAutomation(this.#owner,station.revision,engine.snapshot(),state.playbackId);
       return result;
     });
   }
-  next(now=new Date()) {
+  next(now=new Date(), random=this.#random) {
     return this.#run((engine,state)=>{
       const item=engine.next(now); if(!item) return null;
       if(!state.playbackId) {
@@ -66,7 +72,27 @@ export class PersistentAutomation {
         state.playbackId=this.#db.beginPlayback(item,{postAdJingleId:item.kind==='advert'?engine.snapshot().owedJingle:null,afterAdId:owed?.id??null});
       }
       return {...item,playbackId:state.playbackId};
-    },true);
+    },true,random);
+  }
+  // Roll back the speculative journal, configuration activation and checkpoint together.
+  preview(now=new Date()) {
+    const seed=randomBytes(4).readUInt32LE(); const rollback={}; let result;
+    try {this.#db.atomic(()=>{if(this.#db.openPlayback()) throw Error('Cannot preview while a play is active'); const item=this.next(now,seeded(seed));result=item?{seed,item}:null;throw rollback;});}
+    catch(error){if(error!==rollback)throw error;}
+    return result;
+  }
+  claim(preview,now=new Date()) {
+    if(!preview||!Number.isInteger(preview.seed)||!preview.item)throw Error('Invalid preparation');
+    const rollback={};
+    try{return this.#db.atomic(()=>{if(this.#db.openPlayback())throw Error('Cannot claim while a play is active');const item=this.next(now,seeded(preview.seed));if(!item||!same(item,preview.item))throw rollback;return item;});}
+    catch(error){if(error===rollback)return null;throw error;}
+  }
+  interrupt(playbackId,now=new Date()) {
+    return this.#run((engine,state)=>{
+      if(!playbackId||state.playbackId!==playbackId||!engine.playing)throw Error('Unknown or stale durable playback ID');
+      this.#db.finishPlayback(playbackId,'interrupted',now);
+      engine.finish(engine.playing.token,'failed',now);engine.clearFault();state.playbackId=null;
+    });
   }
   finish(playbackId,outcome,now=new Date()) {
     return this.#run((engine,state)=>{

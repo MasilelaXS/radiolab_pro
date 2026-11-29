@@ -39,3 +39,5 @@ The automation decision engine now coordinates scheduling, playlist rotation, ji
 The new [database and music library modules](docs/PERSISTENCE.md) provide local SQLite persistence and validated media import. The host opens the station database, reports storage health and exposes a local operator CLI. See [operator commands](docs/OPERATOR.md). Persistent automation supports safe staged configuration revisions; an actual audio adapter is not yet installed.
 
 For a real offline WAV preview of audio transitions, see [audio processing](docs/AUDIO.md). Continuous real-time playout and broadcasting are not yet implemented.
+
+For local real-time sequential playout, configure the station and run `npm run playout -- --listen` with FFplay installed. This is an actual station session, not an offline preview; use a separate data directory for auditioning. See [audio documentation](docs/AUDIO.md) for limitations and raw PCM output.
