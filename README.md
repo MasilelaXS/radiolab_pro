@@ -2,28 +2,36 @@
 
 Windows-first radio automation and multi-platform live broadcasting software.
 
-## Development status
+## Foundation build
 
-The initial TypeScript workspace contains tested scheduling and playlist decision modules. This is not yet a playable or broadcast-capable application.
-
-### Run the tests
-
-Install Node.js 22 or later, then:
+Install Node.js 22 with npm 10. In a terminal:
 
 ```sh
-npm install
-npm run typecheck
-npm test
+npm ci
+npm run check
+npm start
 ```
 
-Tests compile TypeScript and use the built-in Node test runner. The scheduler defaults to Africa/Johannesburg. Weekly weekday numbers use Sunday=0; equal start/end means a 24-hour slot. A cold start without a scheduled or explicitly configured fallback playlist produces no item. Handover decisions are applied at safe playback boundaries by the future playout integration; no audio is decoded yet.
+Open http://127.0.0.1:8765/ on the same PC. The startup screen reports the real local host status, not an active radio station. Stop the process with Ctrl+C.
 
-## Development branches
+- `npm run build`: compile the TypeScript domain packages.
+- `npm run typecheck`: strict compile checks without emission.
+- `npm run lint`: source hygiene, JSON and JavaScript syntax checks.
+- `npm test`: compile and run the Node test runner.
+- `npm run check`: all local quality checks.
 
-- main: stable baseline.
-- develop: active integration.
+Configuration via environment variables: `RADIOLAB_PORT` (8765), `RADIOLAB_TIMEZONE` (Africa/Johannesburg), `RADIOLAB_DATA_DIR` (absolute path; defaults to LocalAppData/RadioLabPro on Windows, home/RadioLabPro otherwise).
+
+The host is deliberately bound to loopback; do not expose it using a reverse proxy or port forwarding. Authenticated remote access, the full React management UI and Windows desktop packaging belong to later phases.
+
+## Development
+
+- `main`: stable baseline.
+- `develop`: active integration.
 - Feature branches: focused changes with tests.
 
-The repository is public. Never commit music, adverts, jingles, database files, API credentials or stream keys. Only use media for which broadcast rights have been obtained.
+The repository is public. Never commit music, adverts, jingles, database files, API credentials or stream keys. Only use media with the necessary broadcast rights.
 
-See [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
+See [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [foundation checklist](docs/FOUNDATION.md) and [design system](docs/DESIGN_SYSTEM.md).
+
+Existing scheduler and playlist modules are unchanged in this phase. There is no audio decoding, ad playout, or live streaming yet.

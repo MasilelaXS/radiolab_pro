@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>RadioLab Pro</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">RadioLab<span> Pro</span></a><span class="tag">Local workspace</span></header>
+  <main>
+    <p class="eyebrow">System overview</p>
+    <h1>Station workspace</h1>
+    <p class="muted">RadioLab Pro is being prepared for broadcast management.</p>
+    <section class="panel" aria-labelledby="health-title">
+      <h2 id="health-title">Application host</h2>
+      <p id="status" role="status" aria-live="polite">Checking local service…</p>
+      <dl><div><dt>Station timezone</dt><dd id="timezone">—</dd></div><div><dt>Service started</dt><dd id="started">—</dd></div><div><dt>Broadcast engine</dt><dd id="engine">Not installed</dd></div></dl>
+      <button id="refresh" type="button">Refresh status</button>
+    </section>
+    <p class="muted note">Foundation build · No audio is being played or streamed.</p>
+  </main>
+</body>
+</html>
