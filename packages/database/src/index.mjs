@@ -30,7 +30,7 @@ export class RadioDatabase {
       this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       this.#transaction(() => {
         const version = this.#db.prepare('PRAGMA user_version').get().user_version;
-        if (version > 1) throw Error('Database was created by a newer application');
+        if (version > 2) throw Error('Database was created by a newer application');
         if (version === 0) this.#db.exec(`
           CREATE TABLE station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
           CREATE TABLE assets (
@@ -52,6 +52,7 @@ export class RadioDatabase {
           CREATE INDEX playback_time ON playback(startedAt);
           PRAGMA user_version=1;
         `);
+        if (version < 2) this.#db.exec('ALTER TABLE assets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)); PRAGMA user_version=2;');
         this.#db.prepare('INSERT OR IGNORE INTO station_meta VALUES (?,?)').run('timezone', timezone);
         if (this.#db.prepare('SELECT value FROM station_meta WHERE key=?').get('timezone').value !== timezone) throw Error('Station timezone differs from stored ledger timezone');
       });
@@ -70,17 +71,41 @@ export class RadioDatabase {
     return this.#transaction(() => {
       const existing = this.findAsset(kind, sha256); if (existing) return existing;
       const id = randomUUID();
-      this.#db.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)').run(id,kind,sha256,filename,title,artist,durationSeconds,bytes,new Date().toISOString());
+      this.#db.prepare('INSERT INTO assets(id,kind,sha256,filename,title,artist,durationSeconds,bytes,importedAt) VALUES (?,?,?,?,?,?,?,?,?)').run(id,kind,sha256,filename,title,artist,durationSeconds,bytes,new Date().toISOString());
       return this.getAsset(id);
     });
   }
   findAsset(kind, sha256) { return plain(this.#db.prepare('SELECT * FROM assets WHERE kind=? AND sha256=?').get(kind,sha256)); }
   getAsset(id) { return plain(this.#db.prepare('SELECT * FROM assets WHERE id=?').get(id)); }
-  listAssets({ kind = null, search = '', limit = 100, offset = 0 } = {}) {
-    if (kind !== null && !kinds.includes(kind) || typeof search !== 'string' || !Number.isSafeInteger(limit) || limit<1 || limit>500 || !Number.isSafeInteger(offset) || offset<0) throw Error('Invalid library query');
-    return this.#db.prepare('SELECT * FROM assets WHERE (? IS NULL OR kind=?) AND (instr(lower(title),lower(?))>0 OR instr(lower(artist),lower(?))>0 OR ?=\'\') ORDER BY title COLLATE NOCASE,id LIMIT ? OFFSET ?').all(kind,kind,search,search,search,limit,offset).map(plain);
+  listAssets({ kind = null, search = '', limit = 100, offset = 0, includeArchived = false } = {}) {
+    if (typeof includeArchived !== 'boolean' || kind !== null && !kinds.includes(kind) || typeof search !== 'string' || !Number.isSafeInteger(limit) || limit<1 || limit>500 || !Number.isSafeInteger(offset) || offset<0) throw Error('Invalid library query');
+    return this.#db.prepare('SELECT * FROM assets WHERE (?=1 OR archived=0) AND (? IS NULL OR kind=?) AND (instr(lower(title),lower(?))>0 OR instr(lower(artist),lower(?))>0 OR ?=\'\') ORDER BY title COLLATE NOCASE,id LIMIT ? OFFSET ?').all(Number(includeArchived),kind,kind,search,search,search,limit,offset).map(plain);
   }
-  #engineAssets() { return this.#db.prepare('SELECT id,kind,durationSeconds FROM assets').all().map(plain); }
+  editAsset(id, { title, artist }) {
+    required(title, 'title');
+    if (typeof artist !== 'string' || title.length > 512 || artist.length > 512) throw Error('Invalid metadata');
+    if (!this.#db.prepare('UPDATE assets SET title=?,artist=? WHERE id=?').run(title.trim(),artist.trim(),id).changes) throw Error('Unknown asset');
+    return this.getAsset(id);
+  }
+  archiveAsset(id) {
+    return this.#transaction(() => {
+      const asset=this.getAsset(id); if(!asset) throw Error('Unknown asset');
+      const config=this.loadStation()?.config;
+      const refs=[...(config?.generalJingles??[]),...(config?.playlists??[]).flatMap(p=>[p.introJingleId,...p.tracks,...p.jingles.specialIds]),...(config?.campaigns??[]).map(c=>c.assetId)];
+      if(refs.includes(id)) throw Error('Asset is referenced by station configuration');
+      if(this.#db.prepare("SELECT 1 FROM playback WHERE (outcome IS NULL AND assetId=?) OR (kind='advert' AND settled=0 AND postAdJingleId=?) LIMIT 1").get(id,id)) throw Error('Asset has an active playback or jingle obligation');
+      this.#db.prepare('UPDATE assets SET archived=1 WHERE id=?').run(id);
+      return this.getAsset(id);
+    });
+  }
+  restoreAsset(id) {
+    if(!this.#db.prepare('UPDATE assets SET archived=0 WHERE id=?').run(id).changes) throw Error('Unknown asset');
+    return this.getAsset(id);
+  }
+  backupTo(path) {
+    this.#db.prepare('VACUUM INTO ?').run(path);
+  }
+  #engineAssets() { return this.#db.prepare('SELECT id,kind,durationSeconds FROM assets WHERE archived=0').all().map(plain); }
   loadStation() {
     const row = this.#db.prepare('SELECT revision,body FROM station_config WHERE id=1').get();
     return row ? { revision: row.revision, config: { ...JSON.parse(row.body), assets: this.#engineAssets() } } : null;
@@ -108,9 +133,9 @@ export class RadioDatabase {
   beginPlayback(item, { postAdJingleId = null, afterAdId = null } = {}) {
     return this.#transaction(() => {
       const asset=this.getAsset(item.assetId), kind=item.kind;
-      if (!asset || asset.kind!==(kind==='intro'?'jingle':kind)) throw Error('Unknown or incompatible playback asset');
+      if (!asset || asset.archived || asset.kind!==(kind==='intro'?'jingle':kind)) throw Error('Unknown or incompatible playback asset');
       required(item.playlistId,'playlist ID');
-      if (kind==='advert') { required(item.campaignId,'campaign ID'); if(this.getAsset(postAdJingleId)?.kind!=='jingle') throw Error('Advert requires a post-ad jingle'); }
+      if (kind==='advert') { required(item.campaignId,'campaign ID'); if(this.getAsset(postAdJingleId)?.kind!=='jingle' || this.getAsset(postAdJingleId)?.archived) throw Error('Advert requires a post-ad jingle'); }
       else if (postAdJingleId!==null || item.campaignId!=null) throw Error('Unexpected ad fields');
       const owed=this.pendingJingle();
       if (owed ? kind!=='jingle' || afterAdId!==owed.id || item.assetId!==owed.postAdJingleId : afterAdId!==null) throw Error('Outstanding post-ad jingle must play next');

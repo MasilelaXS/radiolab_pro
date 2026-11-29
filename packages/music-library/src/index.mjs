@@ -29,7 +29,7 @@ export class MusicLibrary {
       await copyFile(source,stage);
       const copied=await stat(stage); if(copied.size<1||copied.size>this.maxBytes) throw Error('Invalid copied media size');
       const hash=await sha256(stage), existing=this.database.findAsset(kind,hash);
-      if(existing) { if(await sha256(this.pathFor(existing.id))!==hash) throw Error('Managed asset is damaged'); return {asset:existing,duplicate:true}; }
+      if(existing) { if(existing.archived) throw Error('Asset is archived; restore it explicitly'); if(await sha256(this.pathFor(existing.id))!==hash) throw Error('Managed asset is damaged'); return {asset:existing,duplicate:true}; }
       const meta=await probeAudio(stage,this.ffprobe);
       const filename=kind+'-'+hash+ext, final=join(this.root,filename);
       // Same-volume hard link installs atomically without overwriting an existing file.
