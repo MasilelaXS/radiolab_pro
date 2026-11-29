@@ -2,16 +2,18 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdtemp, rm, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
+import { playlistView, mutatePlaylist, PlaylistError } from './playlists.mjs';
 
 const uploadLimit=128*1024*1024, jsonLimit=16384;
 const extensions=new Set(['.mp3','.wav','.flac','.ogg','.opus','.aac','.m4a']);
-const actions=new Set(['import','edit','archive','restore','repair']);
+const playlistActions=new Set(['playlist-save','playlist-delete','playlist-cancel']);
+const actions=new Set(['import','edit','archive','restore','repair',...playlistActions]);
 const assetView=a=>({id:a.id,kind:a.kind,title:a.title,artist:a.artist,durationSeconds:a.durationSeconds,archived:!!a.archived});
 class RequestError extends Error {constructor(status,message){super(message);this.status=status;}}
 function check(ok,status,message){if(!ok)throw new RequestError(status,message);}
 function length(req,limit){const value=req.headers['content-length'];check(typeof value==='string'&&/^\d+$/.test(value),411,'Content-Length required');const n=Number(value);check(Number.isSafeInteger(n)&&n>0,400,'Empty or invalid request');check(n<=limit,413,'Request exceeds size limit');return n;}
 async function consume(req,limit,write){const expected=length(req,limit);let bytes=0;for await(const chunk of req){bytes+=chunk.length;check(bytes<=expected,413,'Request exceeds declared size');await write(chunk);}check(bytes===expected,400,'Incomplete request');}
-async function jsonBody(req){check(req.headers['content-type']==='application/json',415,'JSON required');const chunks=[];await consume(req,jsonLimit,b=>chunks.push(b));let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new RequestError(400,'Invalid JSON');}check(body&&typeof body==='object'&&!Array.isArray(body),400,'Invalid request body');return body;}
+async function jsonBody(req,limit=jsonLimit){check(req.headers['content-type']==='application/json',415,'JSON required');const chunks=[];await consume(req,limit,b=>chunks.push(b));let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new RequestError(400,'Invalid JSON');}check(body&&typeof body==='object'&&!Array.isArray(body),400,'Invalid request body');return body;}
 function uploadName(name){check(typeof name==='string'&&name.length<=200&&name===name.trim()&&!/[\\/:*?"<>|\x00-\x1f]/.test(name),400,'Invalid filename');const ext=extname(name).toLowerCase();const stem=name.slice(0,-ext.length);check(extensions.has(ext)&&stem.trim()&&!/[. ]$/.test(stem)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem),400,'Unsupported filename or audio format');return name;}
 const knownErrors=new Map([['Asset is referenced by station configuration','Remove the media from active and pending programming first.'],['Asset has an active playback or jingle obligation','Media has an active playback or mandatory jingle obligation.'],['Asset is queued by automation','Media is queued by automation.'],['Asset is archived; restore it explicitly','Matching media is archived; restore it instead.'],['Managed asset is damaged','Matching managed media is damaged. Restore the original file.']]);
 async function repair(station,id){
@@ -23,17 +25,20 @@ async function repair(station,id){
 }
 // One in-process write at a time; SQLite still protects cross-process references.
 // The random token is only readable from the same-origin loopback workspace.
-export function createMediaRoutes(station,{repairAsset=repair}={}){
+export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/Johannesburg'}={}){
   const token=randomBytes(32).toString('hex');let busy=false;
   return async function route(req,url,origin){
     if(!station)return null;
     if(url.pathname==='/api/v1/operator-token'&&req.method==='GET')return {status:200,body:{token}};
+    if(url.pathname==='/api/v1/playlists'&&['GET','HEAD'].includes(req.method)){
+      try{return {status:200,body:playlistView(station,url,timezone)};}catch(error){if(error instanceof PlaylistError)return {status:error.status,body:{error:error.message}};return {status:503,body:{error:'Playlist service unavailable'}};}
+    }
     const action=url.pathname.startsWith('/api/v1/media/')?url.pathname.slice('/api/v1/media/'.length):'';
     if(!actions.has(action)||req.method!=='POST')return null;
     try{
       const supplied=req.headers['x-radiolab-token'];
       check(req.headers.origin===origin&&typeof supplied==='string'&&/^[a-f0-9]{64}$/.test(supplied)&&timingSafeEqual(Buffer.from(supplied),Buffer.from(token)),403,'Local operator authorisation required');
-      check(!busy,409,'Another media operation is in progress');busy=true;
+      check(!busy,409,'Another operator operation is in progress');busy=true;
       try{
         if(action==='import'){
           check(req.headers['content-type']==='application/octet-stream',415,'Raw audio required');
@@ -48,6 +53,7 @@ export function createMediaRoutes(station,{repairAsset=repair}={}){
             return {status:result.duplicate?200:201,body:{asset:assetView(result.asset),duplicate:result.duplicate}};
           }finally{try{await file?.close();}finally{await rm(dir,{recursive:true,force:true});}}
         }
+        if(playlistActions.has(action))return {status:200,body:mutatePlaylist(station,action,await jsonBody(req,512*1024),timezone)};
         const body=await jsonBody(req),id=body.id;
         check(typeof id==='string'&&id.length>0&&id.length<=128,400,'Invalid media ID');
         check(station.db.getAsset(id),404,'Media not found');
@@ -60,7 +66,7 @@ export function createMediaRoutes(station,{repairAsset=repair}={}){
         return {status:200,body:{asset:assetView(asset)}};
       }finally{busy=false;}
     }catch(error){
-      if(error instanceof RequestError)return {status:error.status,body:{error:error.message}};
+      if(error instanceof RequestError||error instanceof PlaylistError)return {status:error.status,body:{error:error.message}};
       if(knownErrors.has(error.message))return {status:409,body:{error:knownErrors.get(error.message)}};
       return {status:action==='import'||action==='repair'?422:503,body:{error:action==='import'?'Audio import failed. Check format, file integrity and available storage.':action==='repair'?'Repair validation failed. Check the original managed audio.':'Media operation failed.'}};
     }

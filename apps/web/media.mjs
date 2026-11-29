@@ -1,22 +1,22 @@
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 function button(text,fn){const b=el('button',text);b.type='button';b.addEventListener('click',fn);return b;}
 function field(label,control){const l=el('label',label);l.className='field';l.append(control);return l;}
-async function write(action,body,query=''){
+export async function write(action,body,query=''){
   const auth=await fetch('/api/v1/operator-token',{cache:'no-store',signal:AbortSignal.timeout(5000)});
   if(!auth.ok)throw Error('Local operator session unavailable.');
   const {token}=await auth.json(),upload=body instanceof File;
   const response=await fetch('/api/v1/media/'+action+query,{method:'POST',headers:{'Content-Type':upload?'application/octet-stream':'application/json','X-RadioLab-Token':token},body:upload?body:JSON.stringify(body),signal:AbortSignal.timeout(300000)});
   const result=await response.json();if(!response.ok)throw Error(result.error||'Media operation failed.');return result;
 }
-function dialog(title,description,onRefresh){
+export function dialog(title,description,onRefresh){
   const d=el('dialog');d.className='media-dialog';const heading=el('h2',title);heading.id='media-dialog-title';d.setAttribute('aria-labelledby',heading.id);
   const content=el('div'),status=el('p');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
   const actions=el('div');actions.className='dialog-actions';const close=button('Close',()=>d.close());actions.append(close);d.append(heading,el('p',description),content,status,actions);
-  let busy=false,changed=false;
+  let busy=false,changed=false,disabledBefore=new Map();
   d.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
   d.addEventListener('close',()=>{d.remove();if(changed)onRefresh();});
   document.body.append(d);d.showModal();
-  return {content,status,actions,changed(){changed=true;},busy(value){busy=value;for(const c of d.querySelectorAll('button,input,select'))c.disabled=value;},message(text,failed=false){status.textContent=text;status.className=failed?'bad':'muted';}};
+  return {content,status,actions,changed(){changed=true;},busy(value){busy=value;if(value){disabledBefore=new Map([...d.querySelectorAll('button,input,select')].map(c=>[c,c.disabled]));for(const c of disabledBefore.keys())c.disabled=true;}else{for(const [c,disabled] of disabledBefore)c.disabled=disabled;disabledBefore.clear();}},message(text,failed=false){status.textContent=text;status.className=failed?'bad':'muted';}};
 }
 export function importButton(onRefresh){return button('Import audio',()=>{
   const ui=dialog('Import audio','Choose authorised local files. Each file is validated independently. Maximum 128 MiB per file.',onRefresh);

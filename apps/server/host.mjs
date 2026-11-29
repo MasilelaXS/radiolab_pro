@@ -7,6 +7,7 @@ const routes = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/media.mjs', ['media.mjs', 'text/javascript; charset=utf-8']],
+  ['/playlists.mjs', ['playlists.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
@@ -20,7 +21,7 @@ export async function createHost(config, station) {
   for (const [url, [file, type]] of routes) {
     assets.set(url, { type, body: await readFile(new URL(`../web/${file}`, import.meta.url)) });
   }
-  const mediaRoute=createMediaRoutes(station);
+  const mediaRoute=createMediaRoutes(station,{timezone:config.timezone});
   return createServer(async (req, res) => {
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
