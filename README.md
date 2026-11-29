@@ -37,3 +37,5 @@ See [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), 
 The automation decision engine now coordinates scheduling, playlist rotation, jingles and campaign pacing. See [automation engine](docs/AUTOMATION.md). It is not yet connected to durable storage or an audio adapter; the startup screen remains a local health check. There is no audio decoding, ad playout, or live streaming yet.
 
 The new [database and music library modules](docs/PERSISTENCE.md) provide local SQLite persistence and validated media import. The host opens the station database, reports storage health and exposes a local operator CLI. See [operator commands](docs/OPERATOR.md). Persistent automation supports safe staged configuration revisions; an actual audio adapter is not yet installed.
+
+For a real offline WAV preview of audio transitions, see [audio processing](docs/AUDIO.md). Continuous real-time playout and broadcasting are not yet implemented.

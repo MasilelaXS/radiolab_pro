@@ -13,7 +13,8 @@
     "test": "npm run build && node --test tests/*.test.mjs",
     "check": "npm run lint && npm run typecheck && npm test",
     "start": "npm run build && node apps/server/main.mjs",
-    "radio": "npm run build && node apps/server/cli-main.mjs"
+    "radio": "npm run build && node apps/server/cli-main.mjs",
+    "audio-preview": "node packages/audio-engine/src/preview-cli.mjs"
   },
   "devDependencies": { "typescript": "5.8.3" }
 }
