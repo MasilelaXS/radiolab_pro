@@ -9,18 +9,25 @@
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
-  <header><a class="brand" href="/">RadioLab<span> Pro</span></a><span class="tag">Local workspace</span></header>
+  <aside class="sidebar">
+    <a class="brand" href="/#overview"><span class="mark" aria-hidden="true">R</span><span>RadioLab <b>Pro</b><small>STATION MANAGEMENT</small></span></a>
+    <nav aria-label="Station navigation">
+      <p class="nav-label">Workspace</p>
+      <a href="#overview" data-page="overview">Overview</a>
+      <a href="#library" data-page="library">Media library</a>
+      <a href="#programming" data-page="programming">Programming</a>
+      <a href="#history" data-page="history">Playback history</a>
+    </nav>
+    <div class="sidebar-foot"><span class="dot"></span> Local workspace<small>Remote access not enabled</small></div>
+  </aside>
   <main>
-    <p class="eyebrow">System overview</p>
-    <h1>Station workspace</h1>
-    <p class="muted">RadioLab Pro is being prepared for broadcast management.</p>
-    <section class="panel" aria-labelledby="health-title">
-      <h2 id="health-title">Application host</h2>
-      <p id="status" role="status" aria-live="polite">Checking local service…</p>
-      <dl><div><dt>Station timezone</dt><dd id="timezone">—</dd></div><div><dt>Service started</dt><dd id="started">—</dd></div><div><dt>Broadcast engine</dt><dd id="engine">Not installed</dd></div><div><dt>Station storage</dt><dd id="storage">—</dd></div><div><dt>Configuration</dt><dd id="configuration">—</dd></div></dl>
-      <button id="refresh" type="button">Refresh status</button>
-    </section>
-    <p class="muted note">Foundation build · No audio is being played or streamed.</p>
+    <header class="topbar"><span class="muted">Station workspace</span><span id="connection" role="status" aria-live="polite">Connecting…</span></header>
+    <div class="content">
+      <div class="page-head"><div><p class="eyebrow">STATION MANAGEMENT</p><h1 id="page-title">Overview</h1><p id="page-description" class="muted">Monitor your local radio station.</p></div><button id="refresh" type="button" class="secondary">Refresh</button></div>
+      <div id="error" role="alert" hidden></div>
+      <section id="view" aria-labelledby="page-title" aria-busy="true"><p class="muted">Loading station data…</p></section>
+    </div>
+    <footer>Local playout records are not proof of remote audience delivery. Configuration edits remain available in the operator CLI.</footer>
   </main>
 </body>
 </html>

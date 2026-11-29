@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-
+import { workspaceRoute } from './workspace.mjs';
 const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -12,7 +12,6 @@ const headers = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
-
 export async function createHost(config, station) {
   const startedAt = new Date().toISOString();
   const assets = new Map();
@@ -24,17 +23,21 @@ export async function createHost(config, station) {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
       res.end(req.method === 'HEAD' ? undefined : body);
     };
-    // Host validation prevents browser-based DNS rebinding against the local service.
     const allowedHost = `127.0.0.1:${res.socket.localPort}`;
     if (req.headers.host !== allowedHost) return send(403, 'text/plain', 'Forbidden');
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
+    const json=(status,body)=>send(status,'application/json; charset=utf-8',JSON.stringify(body));
     if (req.url === '/api/v1/health') {
-      return send(200, 'application/json; charset=utf-8', JSON.stringify({ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed' }));
+      return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed' });
     }
     if (req.url === '/api/v1/station/status' && station) {
-      try { return send(200, 'application/json; charset=utf-8', JSON.stringify(station.status())); }
-      catch { return send(503, 'application/json; charset=utf-8', JSON.stringify({storage:'unavailable'})); }
+      try { return json(200,station.status()); }
+      catch { return json(503,{storage:'unavailable'}); }
     }
+    try {
+      const result=workspaceRoute(station,new URL(req.url,'http://'+allowedHost),config.timezone);
+      if(result)return json(result.status,result.body);
+    }catch{return json(503,{error:'Station storage unavailable'});}
     const asset = assets.get(req.url);
     if (!asset) return send(404, 'text/plain', 'Not found');
     return send(200, asset.type, asset.body);
