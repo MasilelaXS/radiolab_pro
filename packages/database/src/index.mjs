@@ -17,6 +17,9 @@ function required(value, name) {
   if (typeof value !== 'string' || !value.trim()) throw Error(`Missing ${name}`);
   return value;
 }
+function references(config) {
+  return [...(config?.generalJingles??[]),...(config?.playlists??[]).flatMap(p=>[p.introJingleId,...p.tracks,...p.jingles.specialIds]),...(config?.campaigns??[]).map(c=>c.assetId)];
+}
 function plain(row) { return row ? { ...row } : null; }
 
 export class RadioDatabase {
@@ -31,7 +34,7 @@ export class RadioDatabase {
       this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       this.#transaction(() => {
         const version = this.#db.prepare('PRAGMA user_version').get().user_version;
-        if (version > 3) throw Error('Database was created by a newer application');
+        if (version > 4) throw Error('Database was created by a newer application');
         if (version === 0) this.#db.exec(`
           CREATE TABLE station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
           CREATE TABLE assets (
@@ -55,6 +58,7 @@ export class RadioDatabase {
         `);
         if (version < 2) this.#db.exec('ALTER TABLE assets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)); PRAGMA user_version=2;');
         if (version < 3) this.#db.exec('CREATE TABLE automation_state (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), playbackId TEXT REFERENCES playback(id)) STRICT; PRAGMA user_version=3;');
+        if (version < 4) this.#db.exec('CREATE TABLE pending_config (id INTEGER PRIMARY KEY CHECK(id=1), baseRevision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))) STRICT; PRAGMA user_version=4;');
         this.#db.prepare('INSERT OR IGNORE INTO station_meta VALUES (?,?)').run('timezone', timezone);
         if (this.#db.prepare('SELECT value FROM station_meta WHERE key=?').get('timezone').value !== timezone) throw Error('Station timezone differs from stored ledger timezone');
       });
@@ -78,7 +82,7 @@ export class RadioDatabase {
   resetAutomation(owner) {
     return this.#transaction(()=>{
       const state=this.loadAutomation();
-      if(!state||state.owner!==owner||state.playbackId||this.pendingJingle()||state.checkpoint.owedJingle) throw Error('Cannot reset active or obligated automation');
+      if(!state||state.owner!==owner||state.playbackId||this.pendingJingle()||state.checkpoint.owedJingle||this.loadPending()) throw Error('Cannot reset active or obligated automation');
       this.#db.exec('DELETE FROM automation_state WHERE id=1');
     });
   }
@@ -110,7 +114,7 @@ export class RadioDatabase {
     return this.#transaction(() => {
       const asset=this.getAsset(id); if(!asset) throw Error('Unknown asset');
       const config=this.loadStation()?.config;
-      const refs=[...(config?.generalJingles??[]),...(config?.playlists??[]).flatMap(p=>[p.introJingleId,...p.tracks,...p.jingles.specialIds]),...(config?.campaigns??[]).map(c=>c.assetId)];
+      const refs=[...references(config),...references(this.loadPending()?.config)];
       const state=this.loadAutomation()?.checkpoint;
       if(state && (state.manualJingles.includes(id)||state.owedJingle===id||state.regularJingles.flat().includes(id))) throw Error('Asset is queued by automation');
       if(refs.includes(id)) throw Error('Asset is referenced by station configuration');
@@ -135,6 +139,7 @@ export class RadioDatabase {
     if (typeof validate !== 'function' || config.timezone !== this.#timezone) throw Error('Station validator and matching timezone required');
     return this.#transaction(() => {
       if(this.loadAutomation()) throw Error('Reset automation before changing station configuration');
+      if(this.loadPending()) throw Error('Cancel pending configuration first');
       const revision = this.loadStation()?.revision ?? 0;
       if (revision !== expectedRevision) throw Error('Station configuration changed; reload before saving');
       const { assets: _ignored, ...body } = config;
@@ -142,6 +147,48 @@ export class RadioDatabase {
       validate({ ...clean, assets: this.#engineAssets() });
       this.#db.prepare('INSERT INTO station_config VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,body=excluded.body').run(revision+1,JSON.stringify(clean));
       return this.loadStation();
+    });
+  }
+  loadPending() {
+    const row=this.#db.prepare('SELECT baseRevision,body FROM pending_config WHERE id=1').get();
+    return row?{baseRevision:row.baseRevision,config:{...JSON.parse(row.body),assets:this.#engineAssets()}}:null;
+  }
+  stageStation(config, expectedRevision, validate) {
+    if(typeof validate!=='function'||config.timezone!==this.#timezone) throw Error('Station validator and matching timezone required');
+    return this.#transaction(()=>{
+      const station=this.loadStation(), state=this.loadAutomation();
+      if(!state) return {pending:false,...this.saveStation(config,expectedRevision,validate)};
+      if(!station||station.revision!==expectedRevision) throw Error('Station configuration changed; reload before saving');
+      if(this.loadPending()) throw Error('Cancel pending configuration before staging another');
+      const {assets:_ignored,...body}=config;
+      const clean=JSON.parse(JSON.stringify(body));
+      validate({...clean,assets:this.#engineAssets()});
+      const active=state.checkpoint.playlistId;
+      if(active&&!clean.playlists.some(p=>p.id===active)&&!clean.fallbackId) throw Error('Removing active playlist requires a fallback');
+      this.#db.prepare('INSERT INTO pending_config VALUES(1,?,?)').run(expectedRevision,JSON.stringify(clean));
+      return {pending:true,baseRevision:expectedRevision};
+    });
+  }
+  cancelPending(expectedRevision) {
+    return this.#transaction(()=>{
+      const pending=this.loadPending();
+      if(!pending||pending.baseRevision!==expectedRevision) throw Error('No matching pending configuration');
+      this.#db.exec('DELETE FROM pending_config');
+    });
+  }
+  applyPending(owner, migrate) {
+    return this.#transaction(()=>{
+      const pending=this.loadPending(); if(!pending) return false;
+      const state=this.loadAutomation(), station=this.loadStation();
+      if(!state||!station||state.owner!==owner||state.revision!==station.revision||pending.baseRevision!==station.revision) throw Error('Stale configuration or owner');
+      if(state.playbackId||state.checkpoint.outstanding||state.checkpoint.owedJingle||state.checkpoint.fault||this.pendingJingle()||this.openPlayback()) return false;
+      const checkpoint=migrate(station.config,pending.config,state.checkpoint);
+      const {assets:_ignored,...body}=pending.config;
+      const revision=station.revision+1;
+      this.#db.prepare('UPDATE station_config SET revision=?,body=? WHERE id=1').run(revision,JSON.stringify(body));
+      this.saveAutomation(owner,revision,checkpoint,null);
+      this.#db.exec('DELETE FROM pending_config');
+      return true;
     });
   }
   count(campaignId, date) { return this.#db.prepare('SELECT count(*) AS n FROM ad_plays WHERE campaignId=? AND localDate=?').get(campaignId,dateOnly(date)).n; }

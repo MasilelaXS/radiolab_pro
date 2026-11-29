@@ -1,9 +1,9 @@
-# Database and music library — implementation increment 3
+# Database and music library — implementation increment 4
 
 ## Scope
 SQLite local database using Node 22's built-in node:sqlite (experimental in this runtime). No external database service, native npm addon, or music download provider. The packages are independent JavaScript ESM modules; domain logic remains TypeScript.
 
-- RadioDatabase: schema version 3, transactional migration, WAL, full synchronous durability, foreign keys, prepared statements, asset catalogue, optimistic station-configuration revision, durable advertisement ledger, playback journal and pending post-advert jingle.
+- RadioDatabase: schema version 4, transactional migration, WAL, full synchronous durability, foreign keys, prepared statements, asset catalogue, optimistic station-configuration revision, durable advertisement ledger, playback journal and pending post-advert jingle.
 - MusicLibrary: imports authorised local audio into a managed absolute media directory; probes duration and title/artist with FFprobe; SHA-256 content deduplication within each asset category; bounded size and probe runtime; generated filenames; integrity verification; atomic same-volume hard-link installation. Use a local NTFS filesystem on Windows (hard links are required). In an import interrupted between file install and SQL insertion, a retry can reuse the existing matching file.
 - Allowlisted candidate audio extensions: MP3, WAV, FLAC, OGG, OPUS, AAC, M4A. FFprobe must accept the file; probing is not a full decode validation. Tested with generated WAV audio; other formats and Windows need separate smoke tests. Do not import media without broadcast permission.
 
@@ -31,3 +31,12 @@ The PersistentAutomation controller (packages/database/src/controller.mjs) conne
 Starting a second owner is refused unless explicit recovery is requested. Before requesting recovery, the operator must ensure the old audio process is stopped; the database fencing rejects stale controller writes but cannot stop an external encoder. Incomplete items are marked interrupted without billing ads; owed jingles and interrupted introductions are retried. Interrupted music advances to the next track. A clean release preserves the rotation. Configuration updates currently require an explicit safe reset with no outstanding play or owed jingle; live configuration reload is not implemented. Checkpoints must be trusted local application data.
 
 Five new controller tests plus the twelve database/library tests passed on Node 22.16.0; strict TypeScript compilation passed. Windows/CI remain outstanding. The previous 25 regression tests were not rerun in this increment. The actual application host and audio adapter have not been connected to the controller. Remaining in this phase: operator-facing import/configuration operations and service integration, followed by complete regression verification. See this increment for current state where it supersedes the earlier notes.
+
+## Station service and staged configuration (increment 4)
+The host now opens the station database on startup and exposes a read-only /api/v1/station/status endpoint. Its startup page reports actual storage and configuration status; it does not claim that audio is playing. The service provides an explicit createAutomation factory for the next audio phase. It does not acquire playback ownership or simulate playback during host startup.
+
+Schema v4 stores one validated pending configuration revision. A station with no automation checkpoint saves immediately; otherwise config-save stages the changes. The active controller applies the revision atomically on the next safe item boundary, never during a song, ad, outstanding mandatory jingle or fault. Cancel pending revisions explicitly before staging another. Both active and pending media references are protected. Unchanged active playlists retain rotation, counters and compatible queued items; edited active playlists restart rotation and play the mandatory introduction. Removing the current playlist requires a fallback. Pending edits persist through restart. Configuration changes are full snapshots, not patch requests.
+
+Local operator commands (see OPERATOR.md) use OS-local access and the same storage service, with no unauthenticated network write endpoints. Backup remains offline and must be run only after all station and library writes have stopped. The audio and authenticated management interface are later phases.
+
+Verification: Node 22.16.0, TypeScript 5.8.3 and FFprobe 7.1.5; strict compilation and all 48 local tests passed (42 previous, six new). Windows, clean npm install, browser rendering and hosted CI remain outstanding. Audio adapter integration, overlapping crossfades, continuous output and physical device testing are not part of this phase.

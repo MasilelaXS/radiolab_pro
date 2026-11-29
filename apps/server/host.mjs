@@ -13,7 +13,7 @@ const headers = {
   'Referrer-Policy': 'no-referrer',
 };
 
-export async function createHost(config) {
+export async function createHost(config, station) {
   const startedAt = new Date().toISOString();
   const assets = new Map();
   for (const [url, [file, type]] of routes) {
@@ -30,6 +30,10 @@ export async function createHost(config) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
     if (req.url === '/api/v1/health') {
       return send(200, 'application/json; charset=utf-8', JSON.stringify({ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed' }));
+    }
+    if (req.url === '/api/v1/station/status' && station) {
+      try { return send(200, 'application/json; charset=utf-8', JSON.stringify(station.status())); }
+      catch { return send(503, 'application/json; charset=utf-8', JSON.stringify({storage:'unavailable'})); }
     }
     const asset = assets.get(req.url);
     if (!asset) return send(404, 'text/plain', 'Not found');

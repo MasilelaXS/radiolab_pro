@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AutomationEngine } from '../../../dist/automation-engine/src/index.js';
+import { PlaylistRotation } from '../../../dist/playlist-engine/src/index.js';
 
 // The caller must stop the previous audio process before requesting explicit takeover.
 export class PersistentAutomation {
@@ -29,8 +30,25 @@ export class PersistentAutomation {
       db.saveAutomation(this.#owner,station.revision,engine.snapshot(),null);
     });
   }
-  #run(fn) {
+  #migrate(previous, next, checkpoint) {
+    const engine=new AutomationEngine(next,this.#db,this.#random);
+    const old=previous.playlists.find(p=>p.id===checkpoint.playlistId);
+    const active=next.playlists.find(p=>p.id===checkpoint.playlistId);
+    const jingles=new Set(next.assets.filter(a=>a.kind==='jingle').map(a=>a.id));
+    const manual=checkpoint.manualJingles.filter(id=>jingles.has(id));
+    if(active&&old&&JSON.stringify(active)===JSON.stringify(old)) {
+      const campaignIds=new Set(next.campaigns.map(c=>c.id));
+      engine.restore({...checkpoint,manualJingles:manual,breakAds:checkpoint.breakAds.filter(id=>campaignIds.has(id)),regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
+    } else if(active) {
+      engine.restore({...engine.snapshot(),playlistId:active.id,key:checkpoint.key,rotation:new PlaylistRotation(active,this.#random).snapshot(),introPending:true,token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
+    } else {
+      engine.restore({...engine.snapshot(),token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
+    }
+    return engine.snapshot();
+  }
+  #run(fn, applyPending=false) {
     return this.#db.atomic(()=>{
+      if(applyPending) this.#db.applyPending(this.#owner,(old,next,checkpoint)=>this.#migrate(old,next,checkpoint));
       const station=this.#db.loadStation(), state=this.#db.loadAutomation();
       if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision) throw Error('Station ownership or configuration changed');
       const engine=new AutomationEngine(station.config,this.#db,this.#random);
@@ -48,7 +66,7 @@ export class PersistentAutomation {
         state.playbackId=this.#db.beginPlayback(item,{postAdJingleId:item.kind==='advert'?engine.snapshot().owedJingle:null,afterAdId:owed?.id??null});
       }
       return {...item,playbackId:state.playbackId};
-    });
+    },true);
   }
   finish(playbackId,outcome,now=new Date()) {
     return this.#run((engine,state)=>{

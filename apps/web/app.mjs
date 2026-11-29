@@ -1,6 +1,6 @@
 const status = document.getElementById('status');
 const refresh = document.getElementById('refresh');
-const fields = ['timezone', 'started', 'engine'];
+const fields = ['timezone', 'started', 'engine', 'storage', 'configuration'];
 async function update() {
   refresh.disabled = true;
   status.textContent = 'Checking local service…';
@@ -15,8 +15,14 @@ async function update() {
     document.getElementById('timezone').textContent = health.timezone;
     document.getElementById('started').textContent = new Date(health.startedAt).toLocaleString();
     document.getElementById('engine').textContent = health.engine === 'not-installed' ? 'Not installed' : health.engine;
+    const storage=await fetch('/api/v1/station/status',{signal:AbortSignal.timeout(5000),cache:'no-store'});
+    if(!storage.ok) throw new Error('Storage unavailable');
+    const station=await storage.json();
+    if(station.storage!=='ready') throw new Error('Storage unavailable');
+    document.getElementById('storage').textContent='Ready';
+    document.getElementById('configuration').textContent=station.configured ? `Revision ${station.revision}${station.pendingConfiguration?' · Pending changes':''}` : 'Not configured';
   } catch {
-    status.textContent = 'Local service unavailable. Check the application host.';
+    status.textContent = 'Local service or storage unavailable. Check the application host.';
     status.dataset.state = 'error';
     for (const field of fields) document.getElementById(field).textContent = '—';
   } finally {
