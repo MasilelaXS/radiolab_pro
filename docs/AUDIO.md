@@ -1,4 +1,4 @@
-# Audio processing — increments 1–5
+# Audio processing — increments 1–6
 
 ## Implemented
 
@@ -105,3 +105,24 @@ Emergency audio is an explicitly selected, authorised local file, predecoded int
 Speaker mode restarts FFplay and reacquires a fresh controller after an identified output failure, default three retries with exponential waits of 1, 2 and 4 seconds. The retry budget is per process invocation. Retries do not replay the failed PCM block or force ownership takeover; interrupted ads remain unpaid and their jingles remain owed. Microphone is muted on retry. Database errors or exhausted retries stop the process. Raw PCM output has no restart policy because a broken pipe needs its external supervisor.
 
 Verification: 81 tests passed locally (74 prior and seven new) with strict compilation and source hygiene checks. Tests include persistent quarantine, playlist continuation, failed ad and jingle recovery, emergency PCM and real WAV looping, bounded output retry and persistent recovery after an interrupted advert. Hardware disconnection and Windows output-device selection, continuous long-duration resource profiling, and hosted CI remain unverified. No external broadcast destination is implemented. Emergency audio is outside the managed catalogue and needs separate backup.
+
+## Explicit output selection and endurance harness (increment 6)
+
+Default speaker playback still uses FFplay. For explicit stereo device selection, install Python 3 and the optional sounddevice dependency in the interpreter used by the playout process (PortAudio system libraries may be necessary on Linux). This is an optional backend, not a new requirement for raw PCM or default FFplay output. The Python worker enumerates devices, checks stereo signed 16-bit 48 kHz support, opens the selected stream and acknowledges readiness before a journal item starts. Device IDs are enumeration indices, not stable hardware IDs; re-enumerate after connecting or disconnecting devices. The CLI checks the selected name and host API again on retry and stops if the identity changed. This check is not a guarantee of stable hardware identity. Hardware underruns are logged, not automatically treated as a failed advertisement. Local submission is not evidence of audible delivery.
+
+```powershell
+python -m pip install sounddevice
+npm run playout -- --output-devices
+npm run playout -- --listen --output-device 3
+```
+
+Replace 3 with a discovered ID. Use --python to select a different Python interpreter. Microphone capture remains FFmpeg-based. Explicit output selection cannot be combined with --pcm.
+
+The isolated endurance runner generates test WAVs, creates a temporary SQLite station, plays through the real station engine into a counting sink (no speakers or stream), samples process CPU and memory, and checks final disk use, PCM time, nonzero output, completed items, media errors, open journals, ownership and temporary spool cleanup. It removes the temporary test station on handled exit. Run a short smoke test first, then a longer run:
+
+```powershell
+npm run audio-endurance -- --seconds=60 --report-every=10
+npm run audio-endurance -- --seconds=86400 --report-every=300
+```
+
+CPU and memory measurements describe the Node process only, not FFmpeg children or the entire PC; diskBytes is final directory size rather than peak disk use. The harness permits a 10% wall-clock/PCM-duration difference and does not prove uninterrupted audio or stable memory. Capture the emitted JSON samples for manual trend review. Five new tests passed locally: ID validation, real Python worker enumeration and exact PCM delivery using simulated PortAudio, unavailable-device rejection, endurance argument validation, and simulated-station harness reporting/cleanup and failure handling. No full repository regression, real station endurance run, physical device test or Windows validation was performed in this increment. Previous 81 tests passed in the preceding increment. The integration patch is not yet execution-tested. Audio acceptance remains open until these checks are performed; do not treat the 24-hour test command as a completed test.

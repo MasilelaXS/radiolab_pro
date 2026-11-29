@@ -3,22 +3,27 @@ import { spawn, execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { readConfig } from './config.mjs';
 import { openStation } from './station.mjs';
-import { LivePlayout, writableSink, PresenterMixer, startMicrophone, listMicrophones, openEmergency, superviseOutput } from '../../packages/audio-engine/src/index.mjs';
+import { LivePlayout, writableSink, PresenterMixer, startMicrophone, listMicrophones, openEmergency, superviseOutput, listOutputDevices, outputDeviceId, openOutputDevice } from '../../packages/audio-engine/src/index.mjs';
 
 let station,capture,emergency,live;
 const stop=new AbortController();
 const abort=()=>stop.abort();
 process.once('SIGINT',abort);process.once('SIGTERM',abort);
 try {
-  const {values:args}=parseArgs({options:{help:{type:'boolean'},listen:{type:'boolean'},pcm:{type:'boolean'},recover:{type:'boolean'},devices:{type:'boolean'},emergency:{type:'string'},'output-retries':{type:'string'},mic:{type:'string'},'mic-on':{type:'boolean'},'mic-gain':{type:'string'},'duck-db':{type:'string'}}});
-  if(args.help)console.error('Usage: node apps/server/playout-main.mjs [--listen | --pcm] [--recover] [--emergency FILE] [--output-retries=N] [--mic DEVICE] [--mic-on] [--mic-gain=DB] [--duck-db=DB] | --devices');
+  const {values:args}=parseArgs({options:{help:{type:'boolean'},listen:{type:'boolean'},pcm:{type:'boolean'},recover:{type:'boolean'},devices:{type:'boolean'},'output-devices':{type:'boolean'},'output-device':{type:'string'},python:{type:'string'},emergency:{type:'string'},'output-retries':{type:'string'},mic:{type:'string'},'mic-on':{type:'boolean'},'mic-gain':{type:'string'},'duck-db':{type:'string'}}});
+  if(args.help)console.error('Usage: node apps/server/playout-main.mjs [--listen | --pcm] [--recover] [--output-device ID] [--python EXE] [--emergency FILE] [--output-retries=N] [--mic DEVICE] [--mic-on] [--mic-gain=DB] [--duck-db=DB] | --devices | --output-devices');
+  else if(args['output-devices'])console.log(JSON.stringify(await listOutputDevices({python:args.python}),null,2));
   else if(args.devices)console.log(JSON.stringify(await listMicrophones(),null,2));
   else {
-    if(args.listen&&args.pcm||args['mic-on']&&!args.mic||args.pcm&&args['output-retries']!==undefined)throw Error('Invalid playout arguments');
+    if(args.listen&&args.pcm||args['mic-on']&&!args.mic||args.pcm&&(args['output-retries']!==undefined||args['output-device']!==undefined))throw Error('Invalid playout arguments');
     const number=(value,fallback)=>{if(value===undefined)return fallback;if(!value.trim())throw Error('Invalid audio setting');return Number(value);};
     const presenter=new PresenterMixer({micGainDb:number(args['mic-gain'],0),duckDb:number(args['duck-db'],-15)});
     execFileSync('ffmpeg',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
-    if(!args.pcm)execFileSync('ffplay',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
+    const deviceId=args['output-device']===undefined?null:outputDeviceId(args['output-device']);
+    const deviceOptions={python:args.python};
+    const device=deviceId===null?null:(await listOutputDevices(deviceOptions)).find(d=>d.id===deviceId);
+    if(deviceId!==null&&!device)throw Error('Selected stereo output device not found');
+    if(!args.pcm&&!device)execFileSync('ffplay',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
     if(args.emergency)emergency=await openEmergency(resolve(args.emergency),{signal:stop.signal});
     station=await openStation(readConfig());
     if(args.mic){
@@ -41,17 +46,21 @@ try {
     if(!args.pcm&&process.stdin.isTTY){process.stdin.on('data',key);process.stdin.resume();}
     try {
       await superviseOutput(async attempt=>{
-        let controller,child,childExit,sink,playerFailure;
+        let controller,child,childExit,sink,playerFailure,selected;
         try {
           controller=station.createAutomation({recover:attempt===0&&!!args.recover});
           let output=process.stdout;
-          if(!args.pcm){
+          if(device){
+            const current=(await listOutputDevices(deviceOptions)).find(d=>d.id===device.id);
+            if(!current||current.name!==device.name||current.hostApi!==device.hostApi)throw Error('Output device identity changed; list devices again');
+            selected=await openOutputDevice(device.id,deviceOptions);output=selected.stream;
+          }else if(!args.pcm){
             child=spawn('ffplay',['-hide_banner','-loglevel','error','-nodisp','-autoexit','-f','s16le','-ar','48000','-ch_layout','stereo','-i','pipe:0'],{windowsHide:true,stdio:['pipe','ignore','inherit']});
             childExit=new Promise(resolve=>{child.once('error',error=>{playerFailure=error;});child.once('close',code=>{playerFailure??=Error('Audio player exited: '+code);resolve();});});
             output=child.stdin;
           }
           sink=writableSink(output);
-          const guardedSink={async write(buffer){if(playerFailure)throw playerFailure;await sink.write(buffer);if(playerFailure)throw playerFailure;}};
+          const guardedSink={async write(buffer){if(playerFailure||selected?.failure)throw playerFailure??selected.failure;await sink.write(buffer);if(playerFailure||selected?.failure)throw playerFailure??selected.failure;}};
           live=new LivePlayout({controller,library:station.library,sink:guardedSink,presenter,emergency,onEvent:event=>console.error(JSON.stringify(event))});
           // LivePlayout owns release once run begins. A release failure is fatal.
           controller=undefined;
@@ -60,6 +69,7 @@ try {
           live=undefined;
           try{controller?.release();}finally{
             if(child){child.stdin.end();child.kill();await childExit;}
+            await selected?.close();
             sink?.close();
           }
         }

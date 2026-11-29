@@ -3,9 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22 <23", "npm": ">=10 <11" },
+  "engines": {
+    "node": ">=22 <23",
+    "npm": ">=10 <11"
+  },
   "packageManager": "npm@10.9.2",
-  "workspaces": ["apps/*", "packages/*"],
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -15,7 +21,10 @@
     "start": "npm run build && node apps/server/main.mjs",
     "radio": "npm run build && node apps/server/cli-main.mjs",
     "audio-preview": "node packages/audio-engine/src/preview-cli.mjs",
-    "playout": "npm run build && node apps/server/playout-main.mjs"
+    "playout": "npm run build && node apps/server/playout-main.mjs",
+    "audio-endurance": "npm run build && node scripts/audio-endurance.mjs"
   },
-  "devDependencies": { "typescript": "5.8.3" }
+  "devDependencies": {
+    "typescript": "5.8.3"
+  }
 }
