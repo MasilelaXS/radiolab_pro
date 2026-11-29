@@ -34,4 +34,4 @@ The repository is public. Never commit music, adverts, jingles, database files, 
 
 See [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md), [foundation checklist](docs/FOUNDATION.md) and [design system](docs/DESIGN_SYSTEM.md).
 
-Existing scheduler and playlist modules are unchanged in this phase. There is no audio decoding, ad playout, or live streaming yet.
+The automation decision engine now coordinates scheduling, playlist rotation, jingles and campaign pacing. See [automation engine](docs/AUTOMATION.md). It is not yet connected to durable storage or an audio adapter; the startup screen remains a local health check. There is no audio decoding, ad playout, or live streaming yet.
