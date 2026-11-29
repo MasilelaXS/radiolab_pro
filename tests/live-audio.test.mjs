@@ -72,3 +72,22 @@ test('presenter mix runs in live output without modifying advert or jingle accou
  const live=new LivePlayout({controller:s.createAutomation(),library:s.library,decoder,clock,now:()=>new Date(ms),presenter,onEvent:e=>{if(e.type==='start'){kind=e.item.kind;presenter.microphone.push(voice);}else if(e.type==='end')kind='idle';}});
  await live.run({maxItems:4});assert.ok(musicPeak>7000);assert.equal(speechFrames,3*48000);assert.equal(s.db.count('ad','2026-11-29'),1);assert.equal(s.db.pendingJingle(),null);assert.equal(s.db.history().length,4);
 });
+
+test('failed music is quarantined once, other music continues and repair restores eligibility',async t=>{
+ const {s,decoder,music,other}=await station(t);twoSongs(s,music,other);const h=timeHarness(at('08:00:00'));let failures=0;
+ const wrapped=async(path,kind,opts)=>{if(path===s.library.pathFor(music)){failures++;throw Error('damaged media');}return decoder(path,kind,opts);};
+ const live=new LivePlayout({controller:s.createAutomation(),library:s.library,decoder:wrapped,...h,retryMs:20});await live.run({maxItems:5});assert.equal(failures,1);assert.equal(s.db.quarantinedAssets()[0].assetId,music);assert.equal(s.db.history().filter(x=>x.assetId===other&&x.outcome==='completed').length,3);s.db.clearQuarantine(music);assert.equal(s.db.quarantinedAssets().length,0);
+});
+test('quarantined advert never gets billed or selected again; failed mandatory jingle is protected',async t=>{
+ const {s,ad,jingle}=await station(t,{ads:true});let c=s.createAutomation();finish(c,c.next(at('08:50:00')));finish(c,c.next(at('08:50:01')));const a=c.next(at('08:50:02'));assert.equal(a.assetId,ad);c.failMedia(a.playbackId,'bad ad',at('08:50:02'));const j=c.next(at('08:50:02'));assert.equal(j.assetId,jingle);c.failMedia(j.playbackId,'bad jingle',at('08:50:02'));assert.ok(c.status().fault);assert.ok(s.db.pendingJingle());assert.equal(s.db.count('ad','2026-11-29'),0);c.release();c=s.createAutomation();s.db.clearQuarantine(jingle);assert.equal(c.status().fault,null);finish(c,c.next(at('08:50:03')));assert.equal(s.db.pendingJingle(),null);finish(c,c.next(at('08:50:04')));assert.equal(c.next(at('08:50:05')).kind,'music');assert.equal(s.db.quarantinedAssets()[0].assetId,ad);
+});
+test('all quarantined tracks use emergency PCM without fabricating completed playback',async t=>{
+ const {s,decoder,music}=await station(t);s.db.quarantineAsset(music,'damaged');const c=s.createAutomation();finish(c,c.next(at('08:00:00')));c.release();let ms=+at('08:00:01'),calls=0;const abort=new AbortController();const clock=new PcmClock({write:async b=>{assert.equal(b.readInt16LE(0),1234);if(++calls===4)abort.abort();}},{monotonic:()=>ms,wait:async n=>{ms+=n;}});const emergency={read:async n=>{const b=Buffer.alloc(n*4);for(let i=0;i<b.length;i+=2)b.writeInt16LE(1234,i);return b;}};
+ await new LivePlayout({controller:s.createAutomation(),library:s.library,decoder,clock,now:()=>new Date(ms),emergency,retryMs:20}).run({signal:abort.signal});assert.equal(calls,4);assert.equal(s.db.history().length,1);assert.equal(s.db.openPlayback(),null);
+});
+
+test('output restart acquires a fresh owner and resumes owed jingle after interrupted advert',async t=>{
+ const {s,decoder}=await station(t,{ads:true});const {superviseOutput}=await import('../packages/audio-engine/src/index.mjs');let ms=+at('08:50:00'),fail=false;const starts=[];
+ await superviseOutput(async attempt=>{const clock=new PcmClock({write:async()=>{if(fail)throw Error('speaker disconnected');}},{monotonic:()=>ms,wait:async n=>{ms+=n;}});const live=new LivePlayout({controller:s.createAutomation(),library:s.library,decoder,clock,now:()=>new Date(ms),onEvent:e=>{if(e.type==='start'){starts.push(e.item.kind);if(attempt===0&&e.item.kind==='advert')fail=true;}}});return live.run({maxItems:attempt===0?5:2});},{maxRetries:1,wait:async()=>{fail=false;}});
+ assert.deepEqual(starts,['intro','music','advert','jingle','music']);assert.equal(s.db.count('ad','2026-11-29'),0);assert.equal(s.db.pendingJingle(),null);assert.equal(s.status().plannerOwned,false);assert.equal(s.db.quarantinedAssets().length,0);
+});

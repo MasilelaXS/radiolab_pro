@@ -64,7 +64,7 @@ export class PersistentAutomation {
       if(applyPending) this.#db.applyPending(this.#owner,(old,next,checkpoint)=>this.#migrate(old,next,checkpoint));
       const station=this.#db.loadStation(), state=this.#db.loadAutomation();
       if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision) throw Error('Station ownership or configuration changed');
-      const engine=new AutomationEngine(station.config,this.#db,random);
+      const engine=new AutomationEngine(station.config,this.#db,random,new Set(this.#db.quarantinedAssets().map(a=>a.assetId)));
       engine.restore(state.checkpoint);
       const result=fn(engine,state);
       this.#db.saveAutomation(this.#owner,station.revision,engine.snapshot(),state.playbackId);
@@ -116,7 +116,7 @@ export class PersistentAutomation {
       const occurrence=scheduler.resolve(now);
       if((occurrence&&occurrence.key!==cp.key)||scheduler.willHandover(now,(+end-+now)/1000,cp.key))return null;
       const plan=at=>{
-        const engine=new AutomationEngine(station.config,this.#db,seeded(preview.seed));
+        const engine=new AutomationEngine(station.config,this.#db,seeded(preview.seed),new Set(this.#db.quarantinedAssets().map(a=>a.assetId)));
         engine.restore({...cp,outstanding:null,completedSongs:cp.completedSongs+1,afterSong:true,breakAds:[]});
         const item=engine.next(at);return {engine,item};
       };
@@ -149,6 +149,15 @@ export class PersistentAutomation {
       engine.finish(engine.playing.token,outcome,now);
       this.#db.finishPlayback(playbackId,outcome,now);
       state.playbackId=null;
+    });
+  }
+  failMedia(playbackId,reason,now=new Date()) {
+    return this.#db.atomic(()=>{
+      const state=this.#db.loadAutomation();
+      if(!state||state.owner!==this.#owner||state.playbackId!==playbackId||!state.checkpoint.outstanding)throw Error('Unknown or stale durable playback ID');
+      const id=state.checkpoint.outstanding.assetId;
+      this.finish(playbackId,'failed',now);
+      this.#db.quarantineAsset(id,reason,now);
     });
   }
   requestJingle(id) { return this.#run(engine=>engine.requestJingle(id)); }

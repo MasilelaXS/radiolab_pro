@@ -1,4 +1,4 @@
-# Audio processing — increments 1–4
+# Audio processing — increments 1–5
 
 ## Implemented
 
@@ -87,3 +87,21 @@ Replace the device name with a discovered name. Specifying a microphone opens th
 The microphone is mixed over music only, never over adverts, introductions, jingles or idle output. The voice detector uses block RMS, threshold -38 dBFS; music is ducked by up to 15 dB with 40 ms attack and 350 ms release. The gain range is -24 to +18 dB; ducking is configurable from -36 to 0 dB. The microphone buffer defaults to 250 ms, discards old frames on overflow and supplies silence on underrun. Capture failure mutes and clears the buffer without stopping the radio; automatic microphone reconnection is not implemented. Speaker output continues to use the operating system default device through FFplay. Explicit output-device enumeration/selection and physical-device latency/feedback testing remain pending.
 
 Verification: 74 local tests passed (67 previous, seven new), along with source hygiene, TypeScript typecheck and compile, using Node 22.16.0, TypeScript 5.8.3 and FFmpeg 7.1.5. New tests cover bounded microphone buffers, sample-peak anticipation and stereo linkage, voice ducking/release and gain, speech protection, DirectShow log parsing, simulated capture failure and presenter mixing through the persistent live playout sequence. No physical microphone or audio output hardware was available. Windows capture and hosted CI remain unverified. Persistent quarantine, emergency fallback, automatic output recovery, output-device selection and prolonged stability tests remain outstanding.
+
+## Unattended reliability (increment 5)
+
+Schema v6 persists quarantine reasons and failure timestamps without removing media or invalidating playlist checkpoints. A failed preparation that is still the current eligible selection is journalled as failed and quarantined atomically. Quarantined music, ads and optional jingle candidates are excluded from selection. Ads also require an available post-ad jingle. Missing FFmpeg/FFplay is checked at CLI startup; other preparation failures (including transient disk or decoder errors) can also trigger precautionary quarantine, so inspect the recorded reason before repair. Failed mandatory introductions or jingles preserve the existing fault and retry obligation; they do not get replaced by unrelated audio.
+
+```powershell
+npm run radio -- quarantine-list
+npm run radio -- quarantine-repair ASSET_ID
+npm run playout -- --listen --emergency "C:\Radio\Emergency.wav" --output-retries=3
+```
+
+Restore the original managed file bytes before repair. The repair command verifies the content hash, decodes the file, checks for silence and validates duration before clearing quarantine; it also clears a matching mandatory-jingle/intro fault when no playback is active. The original asset identity and broadcast history remain. For different audio bytes, import a new asset and update the station configuration as appropriate.
+
+Emergency audio is an explicitly selected, authorised local file, predecoded into a bounded disk spool and looped when the planner returns no item and has no known mandatory jingle/introduction obligation. It is not substituted for adverts or mandatory announcements, and does not generate normal journal records or advertising counts. It is not guaranteed to be click-free at loop boundaries. Initial decoding gaps, failure retry waits and blocked mandatory announcements can still produce silence.
+
+Speaker mode restarts FFplay and reacquires a fresh controller after an identified output failure, default three retries with exponential waits of 1, 2 and 4 seconds. The retry budget is per process invocation. Retries do not replay the failed PCM block or force ownership takeover; interrupted ads remain unpaid and their jingles remain owed. Microphone is muted on retry. Database errors or exhausted retries stop the process. Raw PCM output has no restart policy because a broken pipe needs its external supervisor.
+
+Verification: 81 tests passed locally (74 prior and seven new) with strict compilation and source hygiene checks. Tests include persistent quarantine, playlist continuation, failed ad and jingle recovery, emergency PCM and real WAV looping, bounded output retry and persistent recovery after an interrupted advert. Hardware disconnection and Windows output-device selection, continuous long-duration resource profiling, and hosted CI remain unverified. No external broadcast destination is implemented. Emergency audio is outside the managed catalogue and needs separate backup.

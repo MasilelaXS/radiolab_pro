@@ -34,7 +34,7 @@ export class RadioDatabase {
       this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       this.#transaction(() => {
         const version = this.#db.prepare('PRAGMA user_version').get().user_version;
-        if (version > 5) throw Error('Database was created by a newer application');
+        if (version > 6) throw Error('Database was created by a newer application');
         if (version === 0) this.#db.exec(`
           CREATE TABLE station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
           CREATE TABLE assets (
@@ -60,6 +60,7 @@ export class RadioDatabase {
         if (version < 3) this.#db.exec('CREATE TABLE automation_state (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), playbackId TEXT REFERENCES playback(id)) STRICT; PRAGMA user_version=3;');
         if (version < 4) this.#db.exec('CREATE TABLE pending_config (id INTEGER PRIMARY KEY CHECK(id=1), baseRevision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))) STRICT; PRAGMA user_version=4;');
         if (version < 5) this.#db.exec('DROP INDEX one_open_play; ALTER TABLE playback ADD COLUMN tail INTEGER NOT NULL DEFAULT 0 CHECK(tail IN (0,1)); CREATE UNIQUE INDEX one_open_play ON playback(tail) WHERE outcome IS NULL; PRAGMA user_version=5;');
+        if (version < 6) this.#db.exec('CREATE TABLE media_quarantine (assetId TEXT PRIMARY KEY REFERENCES assets(id), reason TEXT NOT NULL, failedAt TEXT NOT NULL) STRICT; PRAGMA user_version=6;');
         this.#db.prepare('INSERT OR IGNORE INTO station_meta VALUES (?,?)').run('timezone', timezone);
         if (this.#db.prepare('SELECT value FROM station_meta WHERE key=?').get('timezone').value !== timezone) throw Error('Station timezone differs from stored ledger timezone');
       });
@@ -85,6 +86,20 @@ export class RadioDatabase {
       const state=this.loadAutomation();
       if(!state||state.owner!==owner||state.playbackId||this.pendingJingle()||state.checkpoint.owedJingle||this.loadPending()) throw Error('Cannot reset active or obligated automation');
       this.#db.exec('DELETE FROM automation_state WHERE id=1');
+    });
+  }
+  quarantineAsset(id, reason, now=new Date()) {
+    required(reason,'quarantine reason');
+    this.#db.prepare('INSERT INTO media_quarantine VALUES(?,?,?) ON CONFLICT(assetId) DO UPDATE SET reason=excluded.reason,failedAt=excluded.failedAt').run(id,reason.slice(0,2048),iso(now));
+  }
+  quarantinedAssets() { return this.#db.prepare('SELECT * FROM media_quarantine ORDER BY assetId').all().map(plain); }
+  clearQuarantine(id) {
+    return this.#transaction(()=>{
+      if(!this.#db.prepare('DELETE FROM media_quarantine WHERE assetId=?').run(id).changes) throw Error('Asset is not quarantined');
+      const state=this.loadAutomation(),station=this.loadStation();
+      const cp=state?.checkpoint;
+      const intro=station?.config.playlists.find(p=>p.id===cp?.playlistId)?.introJingleId;
+      if(cp?.fault&&!state.playbackId&&(cp.owedJingle===id||cp.introPending&&intro===id)) this.saveAutomation(state.owner,state.revision,{...cp,fault:null},null);
     });
   }
   close() { this.#db.close(); }

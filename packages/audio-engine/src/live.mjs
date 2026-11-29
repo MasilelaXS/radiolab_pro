@@ -64,14 +64,19 @@ function mix(left,right,offset,total,floating=false){
 }
 export class LivePlayout {
   #skip=false; #running=false; #current=null;
-  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,musicFade=2,decoderOptions={},presenter=null}){
+  constructor({controller,library,sink,decoder=prepareAudio,clock,now=()=>new Date(),onEvent=()=>{},retryMs=5000,musicEdge=0.3,musicFade=2,decoderOptions={},presenter=null,emergency=null}){
     if(!Number.isFinite(retryMs)||retryMs<20||retryMs>60000||!Number.isFinite(musicEdge)||musicEdge<0||musicEdge>1||!Number.isFinite(musicFade)||musicFade<0||musicFade>5)throw Error('Invalid live settings');
-    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,musicFade,decoderOptions,presenter});
+    Object.assign(this,{controller,library,decoder,clock:clock??new PcmClock(sink),now,onEvent,retryMs,musicEdge,musicFade,decoderOptions,presenter,emergency});
   }
   get current(){return this.#current?{...this.#current}:null;}
   requestSkip(){if(this.#current?.kind!=='music')return false;this.#skip=true;return true;}
   async #write(buffer,kind){await this.clock.write(this.presenter?this.presenter.process(buffer,kind):buffer);}
-  async #idle(ms,signal){for(let i=0;i<Math.ceil(ms/20)&&!signal.aborted;i++)await this.#write(silence,'idle');}
+  async #idle(ms,signal,allowEmergency=false){
+    for(let i=0;i<Math.ceil(ms/20)&&!signal.aborted;i++){
+      const buffer=allowEmergency&&this.emergency?await this.emergency.read(BLOCK):silence;
+      await this.#write(buffer,'idle');
+    }
+  }
   #prepare(candidate,signal){
     const local=new AbortController();const cancel=()=>local.abort(signal.reason);
     signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
@@ -104,7 +109,7 @@ export class LivePlayout {
           // A speculative candidate has no journal side effects. Revalidate at claim.
           job=prefetch;prefetch=null;
           candidate=job?.candidate??this.controller.preview(this.now());
-          if(!candidate){await this.#idle(this.retryMs,stop.signal);continue;}
+          if(!candidate){await this.#idle(this.retryMs,stop.signal,!status.owedJingle&&!status.introPending);continue;}
           job??=this.#prepare(candidate,stop.signal);
           try{prepared=await this.#awaitPreparation(job,stop.signal);}
           catch(error){
@@ -113,7 +118,7 @@ export class LivePlayout {
             // Sink and database failures must not be interpreted as media failures.
             if(error.code==='RADIOLAB_SINK')throw error;
             active=this.controller.claim(candidate,this.now());
-            if(active){this.controller.finish(active.playbackId,'failed',this.now());this.onEvent({type:'media-error',item:active,reason:error.message});active=null;handled++;}
+            if(active){this.controller.failMedia(active.playbackId,error.message||'Media preparation failed',this.now());this.onEvent({type:'media-error',item:active,reason:error.message});active=null;handled++;}
             await this.#idle(this.retryMs,stop.signal);continue;
           }
           active=this.controller.claim(candidate,this.now());

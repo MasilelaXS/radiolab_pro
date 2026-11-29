@@ -44,7 +44,7 @@ export class AutomationEngine {
   private fault: string | undefined;
   private lastTime=-Infinity;
   private readonly random: ()=>number;
-  constructor(config: StationConfig, private readonly ledger: AdLedger, random: ()=>number=Math.random) {
+  constructor(config: StationConfig, private readonly ledger: AdLedger, random: ()=>number=Math.random, private readonly unavailable: ReadonlySet<string>=new Set()) {
     this.config=structuredClone(config); this.random=random;
     this.scheduler=new Scheduler(config.slots,config.timezone);
     this.ads=new AdPlanner(config.campaigns,new StationClock(config.timezone),ledger);
@@ -118,9 +118,10 @@ export class AutomationEngine {
     }
     if(this.introPending) { this.introPending=false; return this.emit('intro',this.current!.introJingleId,now); }
     if(this.afterSong && this.breakAds.size<this.config.maxAdsPerBreak) {
-      const c=this.ads.due(now,id=>this.asset(id).durationSeconds,this.breakAds);
-      if(c) {
-        const j=this.picker.pick(this.eligibleJingles(this.current!))!;
+      const c=this.ads.due(now,id=>this.unavailable.has(id)?0:this.asset(id).durationSeconds,this.breakAds);
+      const eligible=this.eligibleJingles(this.current!).filter(id=>!this.unavailable.has(id));
+      if(c&&eligible.length) {
+        const j=this.picker.pick(eligible)!;
         // Do not start a new ad if the ad plus jingle would delay a scheduled programme.
         if(!this.scheduler.willHandover(now,this.asset(c.assetId).durationSeconds+this.asset(j).durationSeconds,this.key!)) {
           this.breakAds.add(c.id); this.owedJingle=j; return this.emit('advert',c.assetId,now,c.id);
@@ -136,9 +137,12 @@ export class AutomationEngine {
       }
     }
     const regular=this.regularJingles.shift();
-    if(regular) { const j=this.picker.pick(regular); if(j) return this.emit('jingle',j,now); }
-    const manual=this.manualJingles.shift(); if(manual) return this.emit('jingle',manual,now);
-    return this.emit('music',this.rotation!.next(),now);
+    if(regular) { const j=this.picker.pick(regular.filter(id=>!this.unavailable.has(id))); if(j) return this.emit('jingle',j,now); }
+    while(this.manualJingles.length){const manual=this.manualJingles.shift()!;if(!this.unavailable.has(manual))return this.emit('jingle',manual,now);}
+    if(this.current!.tracks.every(id=>this.unavailable.has(id)))return null;
+    // A partially consumed rotation may wrap into a new shuffled cycle.
+    for(let i=0;i<this.current!.tracks.length*2;i++){const id=this.rotation!.next();if(!this.unavailable.has(id))return this.emit('music',id,now);}
+    return null;
   }
   finish(token: number, outcome: Outcome, now: Date): void {
     const item=this.outstanding;

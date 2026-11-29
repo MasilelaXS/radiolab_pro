@@ -43,3 +43,6 @@ Verification: Node 22.16.0, TypeScript 5.8.3 and FFprobe 7.1.5; strict compilati
 
 ## Schema v5: live music overlaps
 The playback journal supports a primary item plus one outgoing music tail, with a unique open row per slot. Both are tracked durably; no adverts or jingles overlap. The controller validates both projected and actual selection before beginning overlap, and recovery interrupts both unfinished music entries. See AUDIO.md increment 3, which supersedes the earlier single-item journal description. Stop playout before migration or offline backup.
+
+## Schema v6: media quarantine
+media_quarantine stores asset IDs, diagnostic reasons and failure timestamps. It is included in database snapshots. Quarantine is distinct from archival and preserves configuration references and history. Operator repair checks the original audio hash and decode results before clearing quarantine. See AUDIO.md increment 5.
