@@ -6,6 +6,8 @@ export interface JinglePolicy {
 export class JinglePicker {
   private last: string | undefined;
   constructor(private readonly random: ()=>number = Math.random) {}
+  snapshot(): string | null { return this.last??null; }
+  restore(last: string | null): void { this.last=last??undefined; }
   pick(ids: readonly string[]): string | undefined {
     const unique=[...new Set(ids)];
     const candidates=unique.length>1 ? unique.filter(id=>id!==this.last) : unique;

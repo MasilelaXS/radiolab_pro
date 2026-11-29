@@ -1,6 +1,6 @@
 import type { Playlist, Slot } from '../../shared/src/index.js';
 import { Scheduler } from '../../scheduler/src/index.js';
-import { PlaylistRotation } from '../../playlist-engine/src/index.js';
+import { PlaylistRotation, type RotationState } from '../../playlist-engine/src/index.js';
 import { AdPlanner, StationClock, type AdLedger, type Campaign } from './ads.js';
 import { JinglePicker, type JinglePolicy } from './jingles.js';
 export * from './ads.js';
@@ -16,6 +16,12 @@ export interface PlannedItem {
   durationSeconds: number; startedAt: string; finalSong: boolean; campaignId?: string;
 }
 export type Outcome = 'completed'|'failed'|'skipped';
+export interface EngineCheckpoint {
+  version: 1; playlistId: string | null; key: string | null; rotation: RotationState | null;
+  outstanding: PlannedItem | null; token: number; introPending: boolean; afterSong: boolean;
+  completedSongs: number; breakAds: string[]; owedJingle: string | null;
+  manualJingles: string[]; regularJingles: string[][]; fault: string | null; lastTime: number | null; lastJingle: string | null;
+}
 export class AutomationEngine {
   private config: StationConfig;
   private scheduler: Scheduler;
@@ -73,6 +79,23 @@ export class AutomationEngine {
     const durationSeconds=this.asset(id).durationSeconds;
     const item: PlannedItem={token:++this.token,kind,assetId:id,playlistId:this.current!.id,durationSeconds,startedAt:now.toISOString(),finalSong:kind==='music' && this.scheduler.willHandover(now,durationSeconds,this.key!),...(campaignId===undefined?{}:{campaignId})};
     this.outstanding=item; return {...item};
+  }
+  snapshot(): EngineCheckpoint {
+    return structuredClone({version:1,playlistId:this.current?.id??null,key:this.key??null,rotation:this.rotation?.snapshot()??null,outstanding:this.outstanding??null,token:this.token,introPending:this.introPending,afterSong:this.afterSong,completedSongs:this.completedSongs,breakAds:[...this.breakAds],owedJingle:this.owedJingle??null,manualJingles:this.manualJingles,regularJingles:this.regularJingles,fault:this.fault??null,lastTime:Number.isFinite(this.lastTime)?this.lastTime:null,lastJingle:this.picker.snapshot()});
+  }
+  restore(checkpoint: EngineCheckpoint): void {
+    const c=structuredClone(checkpoint);
+    if(c.version!==1||!Number.isSafeInteger(c.token)||c.token<0||!Number.isSafeInteger(c.completedSongs)||c.completedSongs<0||((c.playlistId===null)!==(c.key===null))||((c.playlistId===null)!==(c.rotation===null))||(c.lastTime!==null&&!Number.isFinite(c.lastTime))) throw Error('Invalid engine checkpoint');
+    const playlist=c.playlistId===null?undefined:this.playlists.get(c.playlistId);
+    if(c.playlistId!==null&&!playlist) throw Error('Unknown checkpoint playlist');
+    const rotation=playlist?new PlaylistRotation(playlist,this.random):undefined;
+    if(rotation&&c.rotation) rotation.restore(c.rotation);
+    for(const id of [...c.manualJingles,...c.regularJingles.flat(),...(c.owedJingle?[c.owedJingle]:[])]) this.asset(id,'jingle');
+    if(c.outstanding) {
+      const item=c.outstanding;
+      if(item.token!==c.token||item.playlistId!==c.playlistId||this.asset(item.assetId,item.kind==='intro'?'jingle':item.kind).durationSeconds!==item.durationSeconds||!Number.isFinite(Date.parse(item.startedAt))) throw Error('Invalid outstanding item');
+    }
+    this.current=playlist; this.key=c.key??undefined; this.rotation=rotation; this.outstanding=c.outstanding??undefined; this.token=c.token; this.introPending=c.introPending; this.afterSong=c.afterSong; this.completedSongs=c.completedSongs; this.breakAds=new Set(c.breakAds); this.owedJingle=c.owedJingle??undefined; this.manualJingles=c.manualJingles; this.regularJingles=c.regularJingles; this.fault=c.fault??undefined; this.lastTime=c.lastTime??-Infinity; this.picker.restore(c.lastJingle);
   }
   get blockedReason(): string | undefined { return this.fault; }
   clearFault(): void { this.fault=undefined; }

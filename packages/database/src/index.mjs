@@ -23,6 +23,7 @@ export class RadioDatabase {
   #db;
   #localDay;
   #timezone;
+  #inTransaction=false;
   constructor(path, timezone = 'Africa/Johannesburg') {
     this.#localDay = dayFormatter(timezone); this.#timezone = timezone;
     this.#db = new DatabaseSync(path);
@@ -30,7 +31,7 @@ export class RadioDatabase {
       this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       this.#transaction(() => {
         const version = this.#db.prepare('PRAGMA user_version').get().user_version;
-        if (version > 2) throw Error('Database was created by a newer application');
+        if (version > 3) throw Error('Database was created by a newer application');
         if (version === 0) this.#db.exec(`
           CREATE TABLE station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
           CREATE TABLE assets (
@@ -53,15 +54,33 @@ export class RadioDatabase {
           PRAGMA user_version=1;
         `);
         if (version < 2) this.#db.exec('ALTER TABLE assets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)); PRAGMA user_version=2;');
+        if (version < 3) this.#db.exec('CREATE TABLE automation_state (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), playbackId TEXT REFERENCES playback(id)) STRICT; PRAGMA user_version=3;');
         this.#db.prepare('INSERT OR IGNORE INTO station_meta VALUES (?,?)').run('timezone', timezone);
         if (this.#db.prepare('SELECT value FROM station_meta WHERE key=?').get('timezone').value !== timezone) throw Error('Station timezone differs from stored ledger timezone');
       });
     } catch (error) { this.#db.close(); throw error; }
   }
   #transaction(fn) {
-    this.#db.exec('BEGIN IMMEDIATE');
+    if(this.#inTransaction) return fn();
+    this.#db.exec('BEGIN IMMEDIATE'); this.#inTransaction=true;
     try { const result = fn(); this.#db.exec('COMMIT'); return result; }
     catch (error) { this.#db.exec('ROLLBACK'); throw error; }
+    finally { this.#inTransaction=false; }
+  }
+  atomic(fn) { return this.#transaction(fn); }
+  loadAutomation() {
+    const row=this.#db.prepare('SELECT owner,revision,body,playbackId FROM automation_state WHERE id=1').get();
+    return row?{owner:row.owner,revision:row.revision,checkpoint:JSON.parse(row.body),playbackId:row.playbackId}:null;
+  }
+  saveAutomation(owner, revision, checkpoint, playbackId) {
+    this.#db.prepare('INSERT INTO automation_state VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,revision=excluded.revision,body=excluded.body,playbackId=excluded.playbackId').run(owner,revision,JSON.stringify(checkpoint),playbackId);
+  }
+  resetAutomation(owner) {
+    return this.#transaction(()=>{
+      const state=this.loadAutomation();
+      if(!state||state.owner!==owner||state.playbackId||this.pendingJingle()||state.checkpoint.owedJingle) throw Error('Cannot reset active or obligated automation');
+      this.#db.exec('DELETE FROM automation_state WHERE id=1');
+    });
   }
   close() { this.#db.close(); }
   addAsset(asset) {
@@ -92,6 +111,8 @@ export class RadioDatabase {
       const asset=this.getAsset(id); if(!asset) throw Error('Unknown asset');
       const config=this.loadStation()?.config;
       const refs=[...(config?.generalJingles??[]),...(config?.playlists??[]).flatMap(p=>[p.introJingleId,...p.tracks,...p.jingles.specialIds]),...(config?.campaigns??[]).map(c=>c.assetId)];
+      const state=this.loadAutomation()?.checkpoint;
+      if(state && (state.manualJingles.includes(id)||state.owedJingle===id||state.regularJingles.flat().includes(id))) throw Error('Asset is queued by automation');
       if(refs.includes(id)) throw Error('Asset is referenced by station configuration');
       if(this.#db.prepare("SELECT 1 FROM playback WHERE (outcome IS NULL AND assetId=?) OR (kind='advert' AND settled=0 AND postAdJingleId=?) LIMIT 1").get(id,id)) throw Error('Asset has an active playback or jingle obligation');
       this.#db.prepare('UPDATE assets SET archived=1 WHERE id=?').run(id);
@@ -113,6 +134,7 @@ export class RadioDatabase {
   saveStation(config, expectedRevision, validate) {
     if (typeof validate !== 'function' || config.timezone !== this.#timezone) throw Error('Station validator and matching timezone required');
     return this.#transaction(() => {
+      if(this.loadAutomation()) throw Error('Reset automation before changing station configuration');
       const revision = this.loadStation()?.revision ?? 0;
       if (revision !== expectedRevision) throw Error('Station configuration changed; reload before saving');
       const { assets: _ignored, ...body } = config;
@@ -129,6 +151,7 @@ export class RadioDatabase {
     const result=this.#db.prepare('INSERT OR IGNORE INTO ad_plays VALUES (?,?,?,?)').run(campaignId,start,end,this.#localDay(start));
     if (!result.changes && this.#db.prepare('SELECT completedAt FROM ad_plays WHERE campaignId=? AND startedAt=?').get(campaignId,start).completedAt!==end) throw Error('Conflicting ad completion');
   }
+  openPlayback() { return plain(this.#db.prepare("SELECT id FROM playback WHERE outcome IS NULL").get()); }
   pendingJingle() { return plain(this.#db.prepare("SELECT id,postAdJingleId FROM playback WHERE kind='advert' AND outcome IS NOT NULL AND settled=0 ORDER BY startedAt LIMIT 1").get()); }
   beginPlayback(item, { postAdJingleId = null, afterAdId = null } = {}) {
     return this.#transaction(() => {

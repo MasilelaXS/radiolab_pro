@@ -1,5 +1,6 @@
 import type { Playlist, Occurrence } from '../../shared/src/index.js';
 export type PlaybackItem = { kind: 'intro' | 'music'; assetId: string; playlistId: string };
+export interface RotationState { bag: string[]; last: string | null; cycle: number }
 export class PlaylistRotation {
   private bag: string[] = [];
   private last: string | undefined;
@@ -8,6 +9,11 @@ export class PlaylistRotation {
   constructor(playlist: Playlist, private readonly random: () => number = Math.random) {
     if (!playlist.id || !playlist.introJingleId || !playlist.tracks.length || playlist.tracks.some(t => !t) || new Set(playlist.tracks).size !== playlist.tracks.length) throw Error('Playlist requires unique tracks and an intro');
     this.playlist = structuredClone(playlist);
+  }
+  snapshot(): RotationState { return {bag:[...this.bag],last:this.last??null,cycle:this.cycle}; }
+  restore(state: RotationState): void {
+    if(!Number.isSafeInteger(state.cycle)||state.cycle<0||new Set(state.bag).size!==state.bag.length||state.bag.some(id=>!this.playlist.tracks.includes(id))||(state.last!==null&&!this.playlist.tracks.includes(state.last))) throw Error('Invalid rotation checkpoint');
+    this.bag=[...state.bag]; this.last=state.last??undefined; this.cycle=state.cycle;
   }
   get effectiveShuffle(): boolean { return this.playlist.shuffle || this.cycle > 1; }
   next(): string {
