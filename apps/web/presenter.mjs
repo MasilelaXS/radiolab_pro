@@ -30,15 +30,26 @@ function paintWave(canvas,peaks,progress=0,style='blue'){
   if(peaks?.length){const w=512/peaks.length;for(let i=0;i<peaks.length;i++){const h=Math.max(1,Math.min(1,peaks[i])*86);ctx.fillStyle=i/peaks.length<progress?(style==='gold'?'#9d88db':'#5144c5'):'#c3c6d8';ctx.fillRect(i*w,46-h/2,Math.max(1,w-1),h);}if(progress>0){ctx.fillStyle='#211c3c';ctx.fillRect(Math.min(510,progress*512),0,2,92);}}
   else{ctx.fillStyle='#777b8f';ctx.font='14px Segoe UI';ctx.textAlign='center';ctx.fillText('No decoded waveform',256,50);}
 }
-function artwork(variant=''){
+function artwork(variant='',id=null){
   const art=el('div',undefined,'track-art '+variant);art.setAttribute('aria-hidden','true');
-  const disc=el('div',undefined,'art-disc');disc.append(icon('music'));art.append(disc);return art;
+  const disc=el('div',undefined,'art-disc');disc.append(icon('music'));art.append(disc);
+  if(id){const img=el('img');img.alt='';img.decoding='async';img.hidden=true;img.addEventListener('load',()=>{img.hidden=false;disc.hidden=true;});img.addEventListener('error',()=>img.remove());img.src='/api/v1/artwork?'+new URLSearchParams({id});art.append(img);}return art;
 }
-function deck(label,d,rate,style){
+function deck(label,d,rate,style,execute=null){
   const p=el('section',undefined,'studio-deck '+(style==='gold'?'deck-next':'deck-primary')),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
   const heading=el('div',undefined,'deck-heading'),details=el('div',undefined,'deck-detail');
   details.append(el('div',label,'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
-  heading.append(artwork(style==='gold'?'next-art':''),details);if(d?.title)details.title=d.title;p.append(heading,wave(d?.waveform,total?Math.min(1,seconds/total):0,style));
+  heading.append(artwork(style==='gold'?'next-art':'',d?.kind==='music'?d.assetId:null),details);if(d?.title)details.title=d.title;
+  const graph=wave(d?.waveform,total?Math.min(1,seconds/total):0,style);p.append(heading,graph);
+  if(execute&&d?.kind==='music'&&d.playbackId&&d.state==='playing'&&total>0){
+    const seek=el('input',undefined,'seek-control');seek.type='range';seek.min='0';seek.max=String(Math.max(0,total-1/rate));seek.step=String(1/rate);seek.value=String(seconds);seek.setAttribute('aria-label','Seek current song');seek.title='Drag to seek';
+    const target=()=>Math.min(Number(seek.max),Math.max(0,Number(seek.value)));
+    seek.addEventListener('input',()=>{seek.dataset.editing='true';seek.setAttribute('aria-valuetext',clock(target()));paintWave(graph,d.waveform,target()/total,style);});
+    seek.addEventListener('change',()=>{delete seek.dataset.editing;void execute('seek',{playbackId:d.playbackId,seconds:target()});});
+    seek.addEventListener('blur',()=>{delete seek.dataset.editing;});
+    graph.classList.add('seekable');graph.title='Click the waveform to seek';graph.addEventListener('click',event=>{const rect=graph.getBoundingClientRect();const seconds=Math.min(Number(seek.max),Math.max(0,(event.clientX-rect.left)/rect.width*total));void execute('seek',{playbackId:d.playbackId,seconds});});
+    p.append(seek);
+  }
   const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));if(d?.trimmedFrames){time.title='Silence trimmed: '+(d.trimmedFrames/rate).toFixed(1)+' s';}p.append(time);if(style==='gold'&&d?.state==='fading in')p.classList.add('is-incoming');
   return p;
 }
@@ -48,7 +59,7 @@ function meter(label,value){
 function studioPanel(data,execute,transport,extras,previousOpen){
   const s=data.studio,root=el('div',undefined,'studio-workspace'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
   const first=s?.outgoing??s?.current,second=s?.outgoing?s.current:s?.next;
-  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport);
+  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue',s?.outgoing?null:execute),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport);
   const stage=el('div',undefined,'player-stage');stage.append(decks);
   const mix=el('section',undefined,'studio-output'),head=el('div',undefined,'studio-section-head');head.append(el('h2','OUTPUT · dBFS'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
   const live=s?.meter&&Date.now()-s.meter.at<2500?s.meter:null;
@@ -68,16 +79,19 @@ function studioPanel(data,execute,transport,extras,previousOpen){
   const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a','Edit playlist','text-link');link.href='#playlists';
   playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation'):'No playlist selected','playlist-count'));
   qhead.append(playlistTitle,link);queue.append(qhead);
+  if(data.configurationPending)queue.append(el('div','Changes saved · activate at the next safe playback boundary','playlist-pending'));
   const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','#'),el('span','TITLE'),el('span','TIME'));queue.append(subtitle);
   const rows=data.playQueue??[];
   if(rows.length){const list=el('ol',undefined,'studio-queue');for(const [i,a] of rows.entries()){
     const row=el('li'),number=el('span',String(i+1).padStart(2,'0'),'track-index'),meta=el('span',undefined,'track-meta');
     if(a.role==='playing'||a.role==='outgoing'){row.className='track-playing';number.replaceChildren(icon('activity'));}
     else if(a.role==='next'){row.className='track-next';number.replaceChildren(icon('skip-forward'));}
-    meta.append(el('strong',a.title),el('small',a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Prepared next':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
+    else if(a.role==='played')row.className='track-played';
+    else if(a.role==='pending'||a.role==='unavailable')row.className='track-pending';
+    meta.append(el('strong',a.title),el('small',a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Played this rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
   }queue.append(list);}
   else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p',p?'Waiting for next rotation':'Start the station to see the play queue'));queue.append(empty);}
-  queue.append(el('small',(data.queueTruncated?'Showing next 100 items · ':'')+'Top to bottom · scheduled breaks may be inserted.','queue-note'));
+  queue.append(el('small','All playlist tracks · upcoming tracks first; played tracks retained below.','queue-note'));
   const workspace=el('div',undefined,'studio-columns');workspace.append(stage,queue);root.append(workspace);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.
@@ -85,7 +99,7 @@ const instances=new WeakMap();
 const identity=d=>d?[d.assetId,d.playbackId,d.state,d.frames,d.waveform?.length??0]:null;
 function structuralKey(d){
   const s=d.studio;
-  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,d.playQueue,d.queueCycle,d.queueTruncated,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
+  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,d.playQueue,d.queueCycle,d.queueTruncated,d.configurationPending,d.configurationRevision,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
 }
 const deckIdentity=d=>d?JSON.stringify([d.assetId,d.playbackId,d.frames]):'null';
 function decksFor(s){return [s?.outgoing??s?.current,s?.outgoing?s.current:s?.next];}
@@ -96,7 +110,9 @@ function updateTelemetry(root,original,s,connected){
     const old=[oa,ob][i],panel=panels[i];
     if(!panel||!d||!old||deckIdentity(d)!==deckIdentity(old))return;
     const rate=s.sampleRate||48000,elapsed=d.position/rate,total=(d.frames??0)/rate,progress=total?Math.max(0,Math.min(1,elapsed/total)):0;
-    const canvas=panel.querySelector('canvas'),pixel=Math.floor(progress*512);
+    const canvas=panel.querySelector('canvas'),seek=panel.querySelector('.seek-control'),pixel=Math.floor(progress*512);
+    if(seek?.dataset.editing)return;
+    if(seek){seek.value=String(Math.min(Number(seek.max),elapsed));seek.setAttribute('aria-valuetext',clock(elapsed));}
     if(canvas.dataset.pixel!==String(pixel)){paintWave(canvas,old.waveform,progress,i?'gold':'blue');canvas.dataset.pixel=String(pixel);}
     panel.querySelector('.studio-times strong').textContent=clock(elapsed);
     panel.querySelector('.studio-times span').textContent=total?'−'+clock(Math.max(0,total-elapsed))+' remaining':'—';
@@ -115,9 +131,9 @@ function startLiveUpdates(view,instance,reload){
   const active=()=>!stopped&&root.isConnected&&instances.get(view)===instance;
   const read=async path=>{const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(1500)});if(r.status===401){location.replace('/login');throw Error('Session expired');}if(!r.ok)throw Error('Studio request failed');return r.json();};
   const metadata=async()=>{
-    if(!active()||metadataInFlight||root.dataset.presenterBusy||document.querySelector('dialog[open]'))return;
+    if(!active()||metadataInFlight||root.dataset.presenterBusy||root.querySelector('.seek-control[data-editing]')||document.querySelector('dialog[open]'))return;
     metadataInFlight=true;lastMetadata=performance.now();
-    try{const d=await read('/api/v1/presenter');if(active()&&!root.dataset.presenterBusy&&!document.querySelector('dialog[open]'))renderPresenter(view,d,reload);}
+    try{const d=await read('/api/v1/presenter');if(active()&&!root.dataset.presenterBusy&&!root.querySelector('.seek-control[data-editing]')&&!document.querySelector('dialog[open]'))renderPresenter(view,d,reload);}
     catch{}finally{metadataInFlight=false;}
   };
   async function tick(){
@@ -159,7 +175,7 @@ export function renderPresenter(view,data,reload){
   const status=el('div',undefined,'studio-status');status.append(indicator);
   if(life.configured===false){const link=el('a','Create a playlist','text-link');link.href='#playlists';status.append(link);}
   if(data.blocked||phase==='failed'||phase==='recovery-required'){const link=el('a','Station diagnostics','text-link');link.href='#station';status.append(link);}
-  const skip=button('Skip',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.title='Skip current song';skip.disabled=!data.connected||current?.kind!=='music';
+  const skip=button('Skip',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.title='Skip current song';skip.disabled=!data.connected||current?.kind!=='music'||data.studio?.phase!=='playing';
   async function lifecycleCommand(action,body){
     if(root.dataset.presenterBusy)return;root.dataset.presenterBusy='true';
     const controls=[...root.querySelectorAll('button,input,select')],before=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);feedback.textContent=action==='station-start'?'Starting station…':'Stopping station…';

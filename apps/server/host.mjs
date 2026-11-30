@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readCredential, createRemoteAuth } from './remote-auth.mjs';
 import { readFile } from 'node:fs/promises';
+import { artworkService } from './artwork.mjs';
 import { workspaceRoute } from './workspace.mjs';
 import { createMediaRoutes } from './media.mjs';
 import { presenterClient } from './presenter-control.mjs';
@@ -27,7 +28,7 @@ const routes = new Map([
 ]);
 const headers = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
 };
@@ -43,6 +44,7 @@ export async function createHost(config, station) {
   const presenter=config.dataDir?presenterClient(config.dataDir):null;
   const lifecycle=station&&presenter?createLifecycle(config,station,presenter):null;
   const mediaRoute=createMediaRoutes(station,{timezone:config.timezone,presenter,lifecycle,audioSettings:config.dataDir?audioSettingsService(config.dataDir,{outputs:listOutputDevices,microphones:listMicrophones}):null});
+  const artwork=artworkService(station);
   const handler=async (req, res) => {
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...(remote?{'Strict-Transport-Security':'max-age=86400'}:{}), ...extra });
@@ -63,6 +65,9 @@ export async function createHost(config, station) {
     }else{
       if(req.url==='/api/v1/auth/session'&&['GET','HEAD'].includes(req.method))return json(200,{enabled:false,authenticated:true});
       if(req.url==='/login'||req.url==='/login.mjs')return send(404,'text/plain','Not found');
+    }
+    if(['GET','HEAD'].includes(req.method)&&url.pathname==='/api/v1/artwork'){
+      try{const body=await artwork(url.searchParams.get('id'));return body?send(200,'image/jpeg',body):send(404,'text/plain','No embedded artwork');}catch{return send(404,'text/plain','No embedded artwork');}
     }
     if(req.method==='GET'&&url.pathname==='/api/v1/studio-telemetry'){
       return json(200,presenter?await presenter.telemetry():{connected:false,studio:null});
