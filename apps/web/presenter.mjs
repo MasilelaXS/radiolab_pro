@@ -37,9 +37,9 @@ function artwork(variant=''){
 function deck(label,d,rate,style){
   const p=el('section',undefined,'studio-deck '+(style==='gold'?'deck-next':'deck-primary')),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
   const heading=el('div',undefined,'deck-heading'),details=el('div',undefined,'deck-detail');
-  details.append(el('div',label+' · '+(d?.state??'empty'),'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
-  heading.append(artwork(style==='gold'?'next-art':''),details);p.append(heading,wave(d?.waveform,total?Math.min(1,seconds/total):0,style));
-  const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));if(d?.trimmedFrames){time.title='Silence trimmed: '+(d.trimmedFrames/rate).toFixed(1)+' s';}p.append(time);
+  details.append(el('div',label,'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
+  heading.append(artwork(style==='gold'?'next-art':''),details);if(d?.title)details.title=d.title;p.append(heading,wave(d?.waveform,total?Math.min(1,seconds/total):0,style));
+  const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));if(d?.trimmedFrames){time.title='Silence trimmed: '+(d.trimmedFrames/rate).toFixed(1)+' s';}p.append(time);if(style==='gold'&&d?.state==='fading in')p.classList.add('is-incoming');
   return p;
 }
 function meter(label,value){
@@ -48,8 +48,9 @@ function meter(label,value){
 function studioPanel(data,execute,transport,extras,previousOpen){
   const s=data.studio,root=el('div',undefined,'studio-workspace'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
   const first=s?.outgoing??s?.current,second=s?.outgoing?s.current:s?.next;
-  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport,decks);
-  const mix=el('section',undefined,'studio-output'),head=el('div',undefined,'studio-section-head');head.append(el('h2','Output'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
+  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport);
+  const stage=el('div',undefined,'player-stage');stage.append(decks);
+  const mix=el('section',undefined,'studio-output'),head=el('div',undefined,'studio-section-head');head.append(el('h2','OUTPUT · dBFS'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
   const live=s?.meter&&Date.now()-s.meter.at<2500?s.meter:null;
   const scope=wave(live?.scope,1);scope.classList.add('studio-scope');mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb));
   if(s?.transition){const p=el('progress',undefined,'crossfade-progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');const transition=el('div',undefined,'transition-strip');transition.append(el('span','Crossfade · '+(s.transition.frames/rate).toFixed(1)+' s'),p);decks.append(transition);}
@@ -63,25 +64,28 @@ function studioPanel(data,execute,transport,extras,previousOpen){
   const pop=el('div',undefined,'studio-tools-popover'),popHead=el('div',undefined,'studio-section-head'),close=button('Close',()=>{advanced.open=false;summary.focus();});popHead.append(el('h2','Audio & presenter tools'),close);pop.append(popHead,scope,el('small','Live mixer changes apply to this session. Save defaults in Audio settings.','muted'),extras);advanced.append(summary,pop);
   advanced.addEventListener('keydown',e=>{if(e.key==='Escape'&&advanced.open){e.stopPropagation();advanced.open=false;summary.focus();}});
   const controls=el('div',undefined,'studio-mix-controls');controls.append(gainRow,fadeRow);
-  const bottom=el('div',undefined,'studio-bottom');bottom.append(mix,controls,advanced);
-  const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a',p?'Manage playlist':'Open playlists','text-link');link.href='#playlists';
-  playlistTitle.append(el('h2',p?.id??'Active playlist'),el('span',p?p.total+' songs · '+(p.shuffle?'Shuffle':'Sequential'):'No playlist selected','playlist-count'));
+  const bottom=el('div',undefined,'studio-bottom');bottom.append(controls,advanced);stage.append(bottom);transport.append(mix);
+  const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a','Edit playlist','text-link');link.href='#playlists';
+  playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation'):'No playlist selected','playlist-count'));
   qhead.append(playlistTitle,link);queue.append(qhead);
-  if(p){const list=el('ol',undefined,'studio-queue');for(const [i,a] of p.tracks.entries()){
-    const row=el('li'),active=a.id===s?.current?.assetId,next=a.id===s?.next?.assetId,number=el('span',String(i+1).padStart(2,'0'),'track-index'),meta=el('span',undefined,'track-meta');
-    if(active){row.className='track-playing';number.replaceChildren(icon('activity'));}
-    else if(next){row.className='track-next';number.replaceChildren(icon('skip-forward'));}
-    meta.append(el('strong',a.title),el('small',a.artist||'Music'));row.append(number,meta,el('span',active?'Playing':next?'Up next':clock(a.durationSeconds),'track-duration'));list.append(row);
-  }queue.append(list);if(p.total>p.tracks.length)queue.append(el('small','Showing '+p.tracks.length+' of '+p.total+' songs.','muted'));}
-  else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p','No active playlist'));queue.append(empty);}
-  root.append(queue,bottom);return root;
+  const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','PLAY ORDER'),el('span','TITLE'),el('span','TIME'));queue.append(subtitle);
+  const rows=data.playQueue??[];
+  if(rows.length){const list=el('ol',undefined,'studio-queue');for(const [i,a] of rows.entries()){
+    const row=el('li'),number=el('span',String(i+1).padStart(2,'0'),'track-index'),meta=el('span',undefined,'track-meta');
+    if(a.role==='playing'||a.role==='outgoing'){row.className='track-playing';number.replaceChildren(icon('activity'));}
+    else if(a.role==='next'){row.className='track-next';number.replaceChildren(icon('skip-forward'));}
+    meta.append(el('strong',a.title),el('small',a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Prepared next':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
+  }queue.append(list);}
+  else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p',p?'Waiting for next rotation':'Start the station to see the play queue'));queue.append(empty);}
+  queue.append(el('small','Top to bottom · scheduled breaks may be inserted between songs.','queue-note'));
+  const workspace=el('div',undefined,'studio-columns');workspace.append(stage,queue);root.append(workspace);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.
 const instances=new WeakMap();
 const identity=d=>d?[d.assetId,d.playbackId,d.state,d.frames,d.waveform?.length??0]:null;
 function structuralKey(d){
   const s=d.studio;
-  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
+  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,d.playQueue,d.queueCycle,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
 }
 const deckIdentity=d=>d?JSON.stringify([d.assetId,d.playbackId,d.frames]):'null';
 function decksFor(s){return [s?.outgoing??s?.current,s?.outgoing?s.current:s?.next];}
@@ -137,7 +141,8 @@ export function renderPresenter(view,data,reload){
   const signature=structuralKey(data),previous=instances.get(view);
   if(previous?.root.isConnected&&previous.signature===signature){previous.apply(data.studio,data.connected);return;}
   const previousOpen=!!(previous?.root.isConnected&&previous.root.querySelector('.studio-advanced')?.open);
-  const scroll=previous?.root.isConnected?(previous.root.querySelector('.studio-queue')?.scrollTop??0):0;
+  const sameTrack=previous?.original?.current?.playbackId===data.studio?.current?.playbackId;
+  const scroll=previous?.root.isConnected&&sameTrack?(previous.root.querySelector('.studio-queue')?.scrollTop??0):0;
   previous?.stop?.();
   const root=el('div',undefined,'studio-root'),section=el('section',undefined,'studio-transport'),current=data.current,mic=data.microphone??{},life=data.lifecycle??{};
   const feedback=el('p',notice,noticeFailed?'bad studio-feedback':'muted studio-feedback');feedback.setAttribute('role','status');root.append(feedback);
@@ -154,7 +159,7 @@ export function renderPresenter(view,data,reload){
   const status=el('div',undefined,'studio-status');status.append(indicator);
   if(life.configured===false){const link=el('a','Create a playlist','text-link');link.href='#playlists';status.append(link);}
   if(data.blocked||phase==='failed'||phase==='recovery-required'){const link=el('a','Station diagnostics','text-link');link.href='#station';status.append(link);}
-  const skip=button('Skip song',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.disabled=!data.connected||current?.kind!=='music';
+  const skip=button('Skip',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.title='Skip current song';skip.disabled=!data.connected||current?.kind!=='music';
   async function lifecycleCommand(action,body){
     if(root.dataset.presenterBusy)return;root.dataset.presenterBusy='true';
     const controls=[...root.querySelectorAll('button,input,select')],before=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);feedback.textContent=action==='station-start'?'Starting station…':'Stopping station…';
@@ -169,8 +174,8 @@ export function renderPresenter(view,data,reload){
   const extras=el('div',undefined,'studio-extras');extras.append(microphones,jingles);
   // Keep frequent presenter actions one click away, without separate always-visible panels.
   const quick=el('div',undefined,'studio-quick');
-  toggle.className='quick-action';toggle.textContent=mic.muted?'Mic off':'Mic on';toggle.dataset.icon=mic.muted?'mic-off':'mic';toggle.setAttribute('aria-label',mic.muted?'Enable microphone':'Mute microphone');toggle.title=mic.available?(mic.muted?'Enable microphone':'Mute microphone'):'Microphone unavailable';
-  queue.className='quick-action';queue.textContent='Jingle'+(data.queued.length?' ('+data.queued.length+')':'');queue.dataset.icon='headphones';queue.setAttribute('aria-label','Queue a jingle');quick.append(toggle,queue);
+  toggle.className='quick-action';toggle.textContent='';toggle.classList.toggle('mic-active',mic.available&&!mic.muted);toggle.dataset.icon=mic.muted?'mic-off':'mic';toggle.setAttribute('aria-label',mic.muted?'Enable microphone':'Mute microphone');toggle.title=mic.available?(mic.muted?'Enable microphone':'Mute microphone'):'Microphone unavailable';
+  queue.className='quick-action';queue.textContent=data.queued.length?String(data.queued.length):'';queue.title='Queue a jingle';queue.dataset.icon='headphones';queue.setAttribute('aria-label','Queue a jingle');quick.append(toggle,queue);
   section.append(quick);
   
   root.append(studioPanel(data,execute,section,extras,previousOpen));

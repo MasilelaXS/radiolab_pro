@@ -10,6 +10,20 @@ export class ControlError extends Error {
 const check=(ok,status,message)=>{if(!ok)throw new ControlError(status,message);};
 const descriptor=dir=>join(dir,'presenter-control.json');
 const offline=()=>({connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false});
+export function projectMusicQueue({playlist,rotation,studio,unavailable=new Set(),pending=false,limit=100}){
+  const rows=[],seen=new Set();
+  const add=(id,role,kind='music')=>{if(!id||rows.length>=limit)return;rows.push({id,role,kind});if(role==='queued'||role==='next')seen.add(id);};
+  const now=studio?.current,tail=studio?.outgoing,next=studio?.next;
+  if(tail)add(tail.assetId,'outgoing',tail.kind);
+  if(now)add(now.assetId,'playing',now.kind);
+  if(next&&next.state!=='failed')add(next.assetId,'next',next.kind);
+  let remaining=rotation?.bag?.filter(id=>!unavailable.has(id))??[];
+  if(!rotation?.cycle&&playlist&&!playlist.shuffle)remaining=playlist.tracks.filter(id=>!unavailable.has(id));
+  // A pending config or a prepared handover can invalidate the remaining rotation.
+  if(pending||(next&&next.playlistId!==playlist?.id)||(next?.kind==='music'&&remaining.length&&remaining[0]!==next.assetId))remaining=[];
+  for(const id of remaining)if(!seen.has(id))add(id,'queued');
+  return {rows,remainingCount:remaining.filter(id=>!seen.has(id)).length,cycle:rotation?.cycle??0};
+}
 export function presenterActions({live,controller,station,presenter,capture,session=randomUUID(),launchId=null,requestStop=null}){
   const db=station.db;
   const micAvailable=()=>!!capture&&!capture.failed;
@@ -19,8 +33,11 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     const studio=live.studioStatus?.()??null;
     if(studio)for(const key of ['current','outgoing','next'])if(studio[key])Object.assign(studio[key],asset(studio[key].assetId));
     const playlist=cp.playlistId?db.loadStation?.()?.config.playlists.find(p=>p.id===cp.playlistId):null;
+    const unavailable=new Set((db.quarantinedAssets?.()??[]).map(a=>a.assetId));
+    const projected=projectMusicQueue({playlist,rotation:cp.rotation,studio,unavailable,pending:!!db.loadPending?.()});
+    const playQueue=projected.rows.map(row=>{const a=db.getAsset(row.id);return {...row,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});
     const playlistTracks=playlist?.tracks.slice(0,100).map(id=>{const a=db.getAsset(id);return {id,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};})??[];
-    return {connected:true,session,launchId,studio,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length,tracks:playlistTracks}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+    return {connected:true,session,launchId,studio,playQueue,queueCycle:projected.cycle,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length,tracks:playlistTracks}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
     check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');
