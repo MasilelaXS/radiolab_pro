@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { scheduleView, mutateSchedule } from '../apps/server/schedule.mjs';
+import { weeklyColumns } from '../apps/web/schedule.mjs';
+import { Scheduler } from '../dist/scheduler/src/index.js';
+const timezone='Africa/Johannesburg';
+const weekly={playlistId:'Morning',kind:'weekly',days:[1,2,3,4,5],start:'08:00',end:'14:00'};
+function fixture({stage=false,configured=true}={}){
+  let saved=configured?{revision:1,config:{timezone,playlists:[{id:'Morning'},{id:'Night'}],slots:[],generalJingles:['j'],campaigns:[{id:'ad'}],maxAdsPerBreak:3,fallbackId:'Morning'}}:null,pending=null;
+  const station={db:{atomic:fn=>fn(),loadStation:()=>saved,loadPending:()=>pending},save(config,revision){if(stage){pending={baseRevision:revision,config};return {pending:true,baseRevision:revision};}saved={revision:revision+1,config};return saved;}};
+  return {station,saved:()=>saved,pending:()=>pending};
+}
+const save=(f,slot,revision=f.saved()?.revision??0)=>mutateSchedule(f.station,'schedule-save',{revision,slot});
+const view=f=>scheduleView(f.station,timezone);
+const fails=(fn,status)=>assert.throws(fn,e=>e.status===status);
+test('empty station is honest and cannot create a programme before playlist setup',()=>{const f=fixture({configured:false});assert.deepEqual(view(f).slots,[]);assert.deepEqual(view(f).playlists,[]);fails(()=>save(f,weekly),409);});
+test('create, edit stable slot ID, and remove preserve unrelated config',()=>{const f=fixture(),original=structuredClone(f.saved().config);assert.deepEqual(save(f,weekly),{pending:false,revision:2});const s=view(f).slots[0];assert.match(s.id,/^[a-f0-9-]{36}$/);assert.deepEqual(s.days,weekly.days);save(f,{...s,end:'15:00'});assert.equal(view(f).slots[0].id,s.id);assert.equal(view(f).slots[0].end,'15:00');mutateSchedule(f.station,'schedule-delete',{revision:3,id:s.id});assert.deepEqual(f.saved().config,original);});
+test('reject invalid dates, times, weekdays, unknown playlists and unknown slots',()=>{const f=fixture();for(const s of [{...weekly,start:'24:00'},{...weekly,end:'8:00'},{...weekly,days:[]},{...weekly,days:[1,1]},{...weekly,days:[7]},{...weekly,kind:'date',date:'2026-02-30'}])fails(()=>save(f,s),400);fails(()=>save(f,{...weekly,playlistId:'missing'}),422);fails(()=>save(f,{...weekly,id:'missing'}),404);assert.equal(f.saved().revision,1);});
+test('weekly conflicts include midnight and week wrap; adjacent slots are accepted',()=>{const f=fixture();save(f,{...weekly,playlistId:'Night',days:[6],start:'22:00',end:'06:00'});fails(()=>save(f,{...weekly,days:[0],start:'05:59',end:'08:00'}),422);save(f,{...weekly,days:[0],start:'06:00',end:'08:00'});assert.equal(view(f).slots.length,2);});
+test('date override can overlap weekly programme but not another date override',()=>{const f=fixture();save(f,weekly);save(f,{playlistId:'Night',kind:'date',date:'2026-11-30',start:'10:00',end:'11:00'});fails(()=>save(f,{playlistId:'Morning',kind:'date',date:'2026-11-30',start:'10:30',end:'12:00'}),422);const scheduler=new Scheduler(view(f).slots,timezone);assert.equal(scheduler.resolve(new Date('2026-11-30T10:30:00+02:00')).playlistId,'Night');assert.equal(scheduler.resolve(new Date('2026-11-30T11:00:00+02:00')).playlistId,'Morning');});
+test('revision check and pending state prevent lost changes',()=>{const f=fixture({stage:true});fails(()=>save(f,weekly,0),409);assert.deepEqual(save(f,weekly),{pending:true,revision:1});assert.equal(view(f).pending,true);assert.equal(view(f).slots.length,0);assert.equal(f.pending().config.slots.length,1);fails(()=>save(f,weekly),409);fails(()=>mutateSchedule(f.station,'schedule-delete',{revision:1,id:'missing'}),409);});
+test('weekly calendar splits overnight and full-day slots without zero-length fragments',()=>{const cols=weeklyColumns([{...weekly,id:'n',days:[0],start:'22:00',end:'06:00'},{...weekly,id:'f',days:[2],start:'08:00',end:'08:00'},{...weekly,id:'m',days:[4],start:'00:00',end:'00:00'},{...weekly,id:'d',kind:'date',date:'2026-11-30'}]);assert.deepEqual(cols.map(c=>c.day),[1,2,3,4,5,6,0]);assert.equal(cols[0].entries[0].continuation,true);assert.equal(cols[0].entries[0].end,'06:00');assert.equal(cols[1].entries[0].end,'24:00');assert.equal(cols[2].entries[0].end,'08:00');assert.equal(cols[3].entries[0].end,'24:00');assert.equal(cols[4].entries.length,0);assert.equal(cols[6].entries[0].start,'22:00');});
