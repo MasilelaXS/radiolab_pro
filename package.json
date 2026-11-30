@@ -22,7 +22,8 @@
     "radio": "npm run build && node apps/server/cli-main.mjs",
     "audio-preview": "node packages/audio-engine/src/preview-cli.mjs",
     "playout": "npm run build && node apps/server/playout-main.mjs",
-    "audio-endurance": "npm run build && node scripts/audio-endurance.mjs"
+    "audio-endurance": "npm run build && node scripts/audio-endurance.mjs",
+    "remote-password": "node apps/server/remote-password.mjs"
   },
   "devDependencies": {
     "typescript": "5.8.3"

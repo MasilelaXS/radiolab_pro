@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { readCredential, createRemoteAuth } from './remote-auth.mjs';
 import { readFile } from 'node:fs/promises';
 import { workspaceRoute } from './workspace.mjs';
 import { createMediaRoutes } from './media.mjs';
@@ -19,6 +21,8 @@ const routes = new Map([
   ['/presenter.mjs', ['presenter.mjs', 'text/javascript; charset=utf-8']],
   ['/audio-settings.mjs', ['audio-settings.mjs', 'text/javascript; charset=utf-8']],
   ['/lifecycle.mjs', ['lifecycle.mjs', 'text/javascript; charset=utf-8']],
+  ['/login', ['login.html', 'text/html; charset=utf-8']],
+  ['/login.mjs', ['login.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
@@ -28,6 +32,9 @@ const headers = {
 };
 export async function createHost(config, station) {
   const startedAt = new Date().toISOString();
+  const remote=config.remote??null;
+  const auth=remote?createRemoteAuth(await readCredential(config.dataDir),remote.origin):null;
+  const tls=remote?{cert:await readFile(remote.cert),key:await readFile(remote.key),minVersion:'TLSv1.2'}:null;
   const assets = new Map();
   for (const [url, [file, type]] of routes) {
     assets.set(url, { type, body: await readFile(new URL(`../web/${file}`, import.meta.url)) });
@@ -35,16 +42,29 @@ export async function createHost(config, station) {
   const presenter=config.dataDir?presenterClient(config.dataDir):null;
   const lifecycle=station&&presenter?createLifecycle(config,station,presenter):null;
   const mediaRoute=createMediaRoutes(station,{timezone:config.timezone,presenter,lifecycle,audioSettings:config.dataDir?audioSettingsService(config.dataDir,{outputs:listOutputDevices,microphones:listMicrophones}):null});
-  const server=createServer(async (req, res) => {
+  const handler=async (req, res) => {
     const send = (status, type, body, extra = {}) => {
-      res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
+      res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...(remote?{'Strict-Transport-Security':'max-age=86400'}:{}), ...extra });
       res.end(req.method === 'HEAD' ? undefined : body);
     };
-    const allowedHost = `127.0.0.1:${res.socket.localPort}`;
-    if (req.headers.host !== allowedHost) return send(403, 'text/plain', 'Forbidden');
-    const json=(status,body)=>send(status,'application/json; charset=utf-8',JSON.stringify(body));
+    const allowedHost=remote?.host??'127.0.0.1:'+res.socket.localPort;
+    if(req.headers.host!==allowedHost||!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\'))return send(403,'text/plain','Forbidden');
+    const origin=remote?.origin??'http://'+allowedHost;
+    const json=(status,body,extra)=>send(status,'application/json; charset=utf-8',JSON.stringify(body),extra);
+    let url;try{url=new URL(req.url,origin);}catch{return send(400,'text/plain','Invalid URL');}
+    if(auth){
+      try{const result=await auth.route(req,url.pathname);if(result)return json(result.status,result.body,result.headers);}catch{return json(503,{error:'Authentication service unavailable.'});}
+      const publicAsset=['GET','HEAD'].includes(req.method)&&['/login','/login.mjs','/styles.css'].includes(req.url);
+      if(!publicAsset&&!auth.authenticated(req)){
+        if(req.url==='/'&&['GET','HEAD'].includes(req.method))return send(302,'text/plain','Sign in required',{Location:'/login'});
+        return json(401,{error:'Authentication required.'});
+      }
+    }else{
+      if(req.url==='/api/v1/auth/session'&&['GET','HEAD'].includes(req.method))return json(200,{enabled:false,authenticated:true});
+      if(req.url==='/login'||req.url==='/login.mjs')return send(404,'text/plain','Not found');
+    }
     try {
-      const result=await mediaRoute(req,new URL(req.url,'http://'+allowedHost),'http://'+allowedHost);
+      const result=await mediaRoute(req,url,origin);
       if(result)return json(result.status,result.body);
     }catch{return json(503,{error:'Media service unavailable'});}
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
@@ -56,13 +76,14 @@ export async function createHost(config, station) {
       catch { return json(503,{storage:'unavailable'}); }
     }
     try {
-      const result=workspaceRoute(station,new URL(req.url,'http://'+allowedHost),config.timezone);
+      const result=workspaceRoute(station,url,config.timezone);
       if(result)return json(result.status,result.body);
     }catch{return json(503,{error:'Station storage unavailable'});}
     const asset = assets.get(req.url);
     if (!asset) return send(404, 'text/plain', 'Not found');
     return send(200, asset.type, asset.body);
-  });
+  };
+  const server=tls?createHttpsServer(tls,handler):createServer(handler);
   server.shutdownPlayout=()=>lifecycle?.shutdown();
   return server;
 }

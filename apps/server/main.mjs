@@ -1,10 +1,13 @@
 import { readConfig } from './config.mjs';
 import { createHost } from './host.mjs';
 import { openStation } from './station.mjs';
+import { remoteConfig } from './remote-auth.mjs';
 
 let station;
 try {
-  const config = readConfig();
+  const local=readConfig();
+  const remote=remoteConfig(process.env,local.port);
+  const config={...local,remote};
   station = await openStation(config);
   const server = await createHost(config,station);
   server.on('error', error => {
@@ -12,7 +15,7 @@ try {
     process.exitCode = 1;
     if(!server.listening) {station.close();station=undefined;}
   });
-  server.listen(config.port, config.host, () => console.log(`RadioLab Pro: http://${config.host}:${config.port}`));
+  server.listen(config.port,remote?.bind??config.host,()=>console.log('RadioLab Pro: '+(remote?.origin??'http://'+config.host+':'+config.port)));
   let stopping=false;
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {

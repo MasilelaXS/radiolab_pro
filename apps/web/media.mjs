@@ -3,9 +3,11 @@ function button(text,fn){const b=el('button',text);b.type='button';b.addEventLis
 function field(label,control){const l=el('label',label);l.className='field';l.append(control);return l;}
 export async function write(action,body,query=''){
   const auth=await fetch('/api/v1/operator-token',{cache:'no-store',signal:AbortSignal.timeout(5000)});
-  if(!auth.ok)throw Error('Local operator session unavailable.');
+  if(auth.status===401){location.replace('/login');throw Error('Session expired.');}
+  if(!auth.ok)throw Error('Operator session unavailable.');
   const {token}=await auth.json(),upload=body instanceof File;
   const response=await fetch('/api/v1/media/'+action+query,{method:'POST',headers:{'Content-Type':upload?'application/octet-stream':'application/json','X-RadioLab-Token':token},body:upload?body:JSON.stringify(body),signal:AbortSignal.timeout(300000)});
+  if(response.status===401){location.replace('/login');throw Error('Session expired.');}
   const result=await response.json();if(!response.ok)throw Error(result.error||'Media operation failed.');return result;
 }
 export function dialog(title,description,onRefresh){
