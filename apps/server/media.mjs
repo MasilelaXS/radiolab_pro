@@ -89,7 +89,7 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
             await consume(req,uploadLimit,async chunk=>{let offset=0;while(offset<chunk.length){const {bytesWritten}=await file.write(chunk,offset,chunk.length-offset);if(!bytesWritten)throw Error('Upload write failed');offset+=bytesWritten;}});
             await file.close();file=null;
             const result=await station.library.importFile(path,kind);
-            return {status:result.duplicate?200:201,body:{asset:assetView(result.asset),duplicate:result.duplicate}};
+            return {status:result.duplicate?200:201,body:{asset:{...assetView(result.asset),quarantined:station.db.quarantinedAssets().some(q=>q.assetId===result.asset.id)},duplicate:result.duplicate}};
           }finally{try{await file?.close();}finally{await rm(dir,{recursive:true,force:true});}}
         }
         if(campaignActions.has(action))return {status:200,body:mutateCampaign(station,action,await jsonBody(req),timezone)};
@@ -110,7 +110,15 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
     }catch(error){
       if(error instanceof RequestError||error instanceof PlaylistError||error instanceof ControlError||error instanceof AudioSettingsError||error instanceof LifecycleError)return {status:error.status,body:{error:error.message}};
       if(knownErrors.has(error.message))return {status:409,body:{error:knownErrors.get(error.message)}};
-      return {status:action==='import'||action==='repair'?422:503,body:{error:action==='import'?'Audio import failed. Check format, file integrity and available storage.':action==='repair'?'Repair validation failed. Check the original managed audio.':'Media operation failed.'}};
+      if(action==='import'){
+        console.error('Media import failed:',error?.code??'',error?.message??'Unknown error');
+        if(error.code==='ENOENT'&&String(error.syscall??'').startsWith('spawn'))return {status:503,body:{error:'FFprobe could not be started. The private audio runtime is unavailable.'}};
+        if(error.code==='ENOSPC')return {status:507,body:{error:'Not enough disk space for this audio file.'}};
+        if(['EACCES','EPERM'].includes(error.code))return {status:503,body:{error:'Audio storage is not writable. Check station folder permissions.'}};
+        if(error.message==='Unsupported audio or missing duration')return {status:422,body:{error:'No supported audio stream or valid duration was found.'}};
+        return {status:422,body:{error:'FFprobe or managed audio import failed. Check that the file plays normally; details are in desktop-host.log.'}};
+      }
+      return {status:action==='repair'?422:503,body:{error:action==='repair'?'Repair validation failed. Check the original managed audio.':'Media operation failed.'}};
     }
   };
 }

@@ -15,3 +15,15 @@ main{min-width:0}.topbar{height:66px;padding:0 32px;display:flex;align-items:cen
 .audio-form{max-width:640px}.audio-form .field{display:flex;flex-direction:column;gap:6px;margin:14px 0;color:var(--muted)}.audio-form h2{margin-top:24px}.audio-form select{max-width:100%}
 
 .login-page{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:20px}.login-panel{width:min(420px,100%);padding:28px;margin:0}.login-panel h1{margin-top:28px}.login-panel .field{display:flex;flex-direction:column;gap:8px;margin:20px 0;color:var(--muted)}.login-panel button{width:100%;background:var(--accent);color:var(--surface)}.sidebar-foot button{margin-top:12px}
+
+/* Keep headings, operation feedback and actions visible on short displays. */
+.media-dialog[open]{display:flex;flex-direction:column;overflow:hidden;padding:0;max-height:min(90dvh,calc(100dvh - 24px));margin:auto}
+.dialog-header{flex:none;padding:16px 22px 10px;border-bottom:1px solid var(--border)}
+.dialog-header h2{margin:0 0 4px}.dialog-header p{margin:0;color:var(--muted);font-size:13px}
+.dialog-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 22px 14px}
+.dialog-footer{flex:none;background:var(--panel);padding:10px 22px;border-top:1px solid var(--border)}
+.dialog-footer>p:empty{display:none}.dialog-footer>p{margin:0 0 8px;max-height:4.5em;overflow:auto;overflow-wrap:anywhere}
+.dialog-footer .dialog-actions{margin:0}
+.direct-imports{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 16px}
+.direct-imports button{border-color:var(--accent);color:var(--accent)}
+.sidebar{overflow-y:auto}.sidebar-foot{padding-top:12px}
