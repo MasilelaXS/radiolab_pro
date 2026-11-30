@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PlaylistError } from './playlists.mjs';
+import { PlaylistError, configurationView } from './playlists.mjs';
 const check=(ok,status,message)=>{if(!ok)throw new PlaylistError(status,message);};
 const id=x=>typeof x==='string'&&x.length>0&&x.length<=128;
 const date=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
@@ -12,12 +12,12 @@ export function campaignView(station,url,timezone,now=new Date()){
   check(date(day),400,'Invalid report date.');
   const db=station.db;
   return db.atomic(()=>{
-    const saved=db.loadStation(),cfg=saved?.config??initial(timezone),blocked=new Set(db.quarantinedAssets().map(q=>q.assetId));
+    const saved=configurationView(db),cfg=saved.config??initial(timezone),blocked=new Set(db.quarantinedAssets().map(q=>q.assetId));
     const campaigns=cfg.campaigns.map(c=>{
       const a=db.getAsset(c.assetId),eligible=day>=c.validFrom&&day<=c.validUntil,completed=db.count(c.id,day),target=eligible?c.dailyTarget:null;
       return {id:c.id,name:c.name??a?.title??'Advertisement',assetId:c.assetId,title:a?.title??'Unavailable media',unavailable:!a||!!a.archived||blocked.has(c.assetId),durationSeconds:a?.durationSeconds??0,validFrom:c.validFrom,validUntil:c.validUntil,dailyTarget:c.dailyTarget,windows:c.windows,status:today<c.validFrom?'Upcoming':today>c.validUntil?'Expired':'Active',completed,target,remaining:target===null?null:Math.max(0,target-completed)};
     });
-    return {timezone,today,date:day,revision:saved?.revision??0,pending:!!db.loadPending(),maxAdsPerBreak:cfg.maxAdsPerBreak,campaigns};
+    return {timezone,today,date:day,revision:saved?.revision??0,pending:saved.pending,editToken:saved.editToken,maxAdsPerBreak:cfg.maxAdsPerBreak,campaigns};
   });
 }
 export function mutateCampaign(station,action,body,timezone){
@@ -25,9 +25,9 @@ export function mutateCampaign(station,action,body,timezone){
   check(['campaign-save','campaign-delete','campaign-limit'].includes(action),400,'Unknown campaign action.');
   const db=station.db;
   return db.atomic(()=>{
-    const saved=db.loadStation(),revision=saved?.revision??0;
+    const saved=configurationView(db),revision=saved.revision;
     check(body.revision===revision,409,'Configuration changed. Reload before saving.');
-    check(!db.loadPending(),409,'A configuration change is pending. Wait for activation or cancel it first.');
+    check(saved.pending?!!saved.editToken&&body.editToken===saved.editToken:body.editToken==null,409,'Configuration changed. Reload before saving.');
     const cfg=structuredClone(saved?.config??initial(timezone));
     if(action==='campaign-limit'){
       check(integer(body.maxAdsPerBreak,1,100),400,'Break limit must be between 1 and 100.');cfg.maxAdsPerBreak=body.maxAdsPerBreak;
@@ -49,6 +49,6 @@ export function mutateCampaign(station,action,body,timezone){
       const available=i=>{const a=db.getAsset(i);return a&&a.kind==='jingle'&&!a.archived&&!blocked.has(i);};
       check(cfg.playlists.length&&cfg.playlists.every(p=>[...cfg.generalJingles,...p.jingles.specialIds].some(available)),422,'Configure at least one playlist and an available post-advert jingle for every playlist.');
     }
-    const r=station.save(cfg,revision);return r.pending?{pending:true,revision:r.baseRevision}:{pending:false,revision:r.revision};
+    const r=station.save(cfg,revision,body.editToken??null);return r.pending?{pending:true,revision:r.baseRevision}:{pending:false,revision:r.revision};
   });
 }

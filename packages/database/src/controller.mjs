@@ -49,9 +49,18 @@ export class PersistentAutomation {
     const active=next.playlists.find(p=>p.id===checkpoint.playlistId);
     const jingles=new Set(next.assets.filter(a=>a.kind==='jingle').map(a=>a.id));
     const manual=checkpoint.manualJingles.filter(id=>jingles.has(id));
-    if(active&&old&&JSON.stringify(active)===JSON.stringify(old)) {
+    if(active&&old) {
       const campaignIds=new Set(next.campaigns.map(c=>c.id));
-      engine.restore({...checkpoint,manualJingles:manual,breakAds:checkpoint.breakAds.filter(id=>campaignIds.has(id)),regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
+      const prior=checkpoint.rotation, members=new Set(active.tracks);
+      let rotation=prior;
+      if(prior){
+        const oldIds=new Set(old.tracks),remaining=new Set(prior.bag.filter(id=>members.has(id)));
+        const added=active.tracks.filter(id=>!oldIds.has(id));
+        for(const id of added)remaining.add(id);
+        const bag=prior.cycle===0?[]:(!active.shuffle&&prior.cycle===1?active.tracks.filter(id=>remaining.has(id)):[...prior.bag.filter(id=>members.has(id)),...added]);
+        rotation={...prior,bag,last:members.has(prior.last)?prior.last:null};
+      }
+      engine.restore({...checkpoint,rotation,introPending:checkpoint.introPending||old.introJingleId!==active.introJingleId,manualJingles:manual,breakAds:checkpoint.breakAds.filter(id=>campaignIds.has(id)),regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
     } else if(active) {
       engine.restore({...engine.snapshot(),playlistId:active.id,key:checkpoint.key,rotation:new PlaylistRotation(active,this.#random).snapshot(),introPending:true,token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
     } else {
@@ -82,8 +91,8 @@ export class PersistentAutomation {
     },true,random);
   }
   // Roll back the speculative journal, configuration activation and checkpoint together.
-  preview(now=new Date()) {
-    const seed=randomBytes(4).readUInt32LE(); const rollback={}; let result;
+  preview(now=new Date(), seed=randomBytes(4).readUInt32LE()) {
+    if(!Number.isInteger(seed))throw Error('Invalid preview seed'); const rollback={}; let result;
     try {this.#db.atomic(()=>{if(this.#db.openPlayback()) throw Error('Cannot preview while a play is active'); const item=this.next(now,seeded(seed));result=item?{seed,item}:null;throw rollback;});}
     catch(error){if(error!==rollback)throw error;}
     return result;

@@ -7,12 +7,16 @@ const validId=id=>typeof id==='string'&&id.trim()===id&&id.length>0&&id.length<=
 const validIds=(ids,max)=>Array.isArray(ids)&&ids.length<=max&&ids.every(validId)&&new Set(ids).size===ids.length;
 const cadence=n=>Number.isSafeInteger(n)&&n>=0&&n<=10000;
 const baseConfig=timezone=>({timezone,playlists:[],slots:[],generalJingles:[],campaigns:[],maxAdsPerBreak:2});
+export function configurationView(db){
+  const saved=db.loadStation(),pending=db.loadPending();
+  return {revision:saved?.revision??0,config:pending?.config??saved?.config,pending:!!pending,editToken:pending?.editToken??null};
+}
 export function playlistView(station,url,timezone){
-  const db=station.db,saved=db.loadStation(),pending=db.loadPending(),cfg=saved?.config??baseConfig(timezone);
+  const db=station.db,desired=configurationView(db),cfg=desired.config??baseConfig(timezone);
   const blocked=new Set(db.quarantinedAssets().map(q=>q.assetId));
   const asset=id=>{const a=db.getAsset(id);return {id,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0,unavailable:!a||!!a.archived||blocked.has(id)};};
   const id=url.searchParams.get('id');
-  const result={revision:saved?.revision??0,pending:!!pending,pendingRevision:pending?.baseRevision??null,fallbackId:cfg.fallbackId??null,generalJingleCount:cfg.generalJingles.length,playlists:cfg.playlists.map(p=>({id:p.id,trackCount:p.tracks.length,shuffle:p.shuffle,scheduled:cfg.slots.some(s=>s.playlistId===p.id)}))};
+  const result={revision:desired.revision,pending:desired.pending,pendingRevision:desired.pending?desired.revision:null,editToken:desired.editToken,fallbackId:cfg.fallbackId??null,generalJingleCount:cfg.generalJingles.length,playlists:cfg.playlists.map(p=>({id:p.id,trackCount:p.tracks.length,shuffle:p.shuffle,scheduled:cfg.slots.some(s=>s.playlistId===p.id)}))};
   if(id!==null){check(validId(id),400,'Invalid playlist identifier');const p=cfg.playlists.find(p=>p.id===id);check(p,404,'Playlist not found');result.playlist={id:p.id,tracks:p.tracks.map(asset),shuffle:p.shuffle,intro:asset(p.introJingleId),special:p.jingles.specialIds.map(asset),generalEvery:p.jingles.generalEvery,specialEvery:p.jingles.specialEvery};}
   return result;
 }
@@ -23,11 +27,11 @@ export function mutatePlaylist(station,action,body,timezone){
     const saved=db.loadStation(),revision=saved?.revision??0,pending=db.loadPending();
     check(revision===body.revision,409,'Configuration changed. Reload before saving.');
     if(action==='playlist-cancel'){
-      check(pending&&pending.baseRevision===revision,409,'No matching pending configuration');
+      check(pending&&pending.baseRevision===revision&&(!pending.editToken||pending.editToken===body.editToken),409,'No matching pending configuration');
       db.cancelPending(revision);return {cancelled:true};
     }
-    check(!pending,409,'A configuration change is pending. Wait for activation or cancel it first.');
-    const cfg=structuredClone(saved?.config??baseConfig(timezone));
+    check(pending?!!pending.editToken&&body.editToken===pending.editToken:body.editToken==null,409,'Configuration changed. Reload before saving.');
+    const cfg=structuredClone(pending?.config??saved?.config??baseConfig(timezone));
     if(action==='playlist-delete'){
       check(validId(body.id),400,'Invalid playlist identifier');
       check(cfg.playlists.some(p=>p.id===body.id),404,'Playlist not found');
@@ -49,7 +53,7 @@ export function mutatePlaylist(station,action,body,timezone){
       cfg.playlists=existing?cfg.playlists.map(p0=>p0.id===p.id?clean:p0):[...cfg.playlists,clean];
       if(body.fallback)cfg.fallbackId=p.id;else if(cfg.fallbackId===p.id)delete cfg.fallbackId;
     }
-    try{const result=station.save(cfg,revision);return result.pending?{pending:true,revision:result.baseRevision}:{pending:false,revision:result.revision};}
+    try{const result=station.save(cfg,revision,body.editToken??null);return result.pending?{pending:true,revision:result.baseRevision}:{pending:false,revision:result.revision};}
     catch(error){if(/Removing active playlist requires a fallback/.test(error.message))throw new PlaylistError(409,'The active playlist requires an alternative fallback.');if(/Every programme needs a post-ad jingle/.test(error.message))throw new PlaylistError(422,'Every playlist needs an eligible post-advert jingle when campaigns exist.');throw new PlaylistError(422,'Playlist configuration rejected. Check schedule, fallback and jingle requirements.');}
   });
 }

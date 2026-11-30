@@ -35,12 +35,12 @@ function edit(data,reload){
   ui.content.append(pool);if(policies.length)ui.content.append(field('Playlist policy',playlist),policy);ui.content.append(picker);render();void find();
   const save=button('Save policies',async()=>{
     if(policies.some(p=>![p.generalEvery,p.specialEvery].every(x=>Number.isInteger(x)&&x>=0&&x<=10000))){ui.message('Enter valid whole-number frequencies.',true);return;}
-    busy=true;++serial;ui.busy(true);try{const r=await write('jingle-save',{revision:data.revision,generalIds:general.map(a=>a.id),policies:policies.filter(p=>changed.has(p.id)).map(p=>({id:p.id,introId:p.intro.id,specialIds:p.special.map(a=>a.id),generalEvery:p.generalEvery,specialEvery:p.specialEvery}))});ui.changed();ui.message(r.pending?'Jingle policies staged for a safe playback boundary.':'Jingle policies saved.');ui.content.inert=true;save.remove();}catch(e){ui.message(e.message,true);}finally{busy=false;ui.busy(false);}
+    busy=true;++serial;ui.busy(true);try{const r=await write('jingle-save',{revision:data.revision,editToken:data.editToken,generalIds:general.map(a=>a.id),policies:policies.filter(p=>changed.has(p.id)).map(p=>({id:p.id,introId:p.intro.id,specialIds:p.special.map(a=>a.id),generalEvery:p.generalEvery,specialEvery:p.specialEvery}))});ui.changed();ui.message(r.pending?'Jingle policies staged for a safe playback boundary.':'Jingle policies saved.');ui.content.inert=true;save.remove();}catch(e){ui.message(e.message,true);}finally{busy=false;ui.busy(false);}
   });ui.actions.prepend(save);
 }
 export function renderJingles(view,data,reload){
-  const section=el('div',undefined,'panel'),head=el('div',undefined,'filters'),editButton=button('Edit jingle policies',()=>edit(data,reload));editButton.disabled=data.pending;head.append(el('h2','General station jingles'),importButton(reload,{kind:'jingle',label:'Import jingles'}),editButton);section.append(head,el('p','Used by playlist cadence and eligible post-advert transitions.','muted'));
-  if(data.pending){const note=el('p','Configuration pending. Manage pending changes on the Playlists page. ','warn');const a=el('a','Open playlists');a.href='#playlists';note.append(a);section.append(note);}
+  const section=el('div',undefined,'panel'),head=el('div',undefined,'filters'),editButton=button('Edit jingle policies',()=>edit(data,reload));editButton.disabled=false;head.append(el('h2','General station jingles'),importButton(reload,{kind:'jingle',label:'Import jingles'}),editButton);section.append(head,el('p','Used by playlist cadence and eligible post-advert transitions.','muted'));
+  if(data.pending){const note=el('p','Latest jingle policies are saved; awaiting a safe playback boundary. ','warn');const a=el('a','Open playlists');a.href='#playlists';note.append(a);section.append(note);}
   const assetText=a=>a.title+(a.unavailable?' · Unavailable':'');
   for(const a of data.general)section.append(el('p',assetText(a),a.unavailable?'warn':undefined));if(!data.general.length)section.append(el('p','No station-wide jingles configured.','muted'));
   const psection=el('div',undefined,'panel');psection.append(el('h2','Playlist jingle policies'));

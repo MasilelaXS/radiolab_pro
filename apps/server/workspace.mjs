@@ -27,14 +27,14 @@ export function workspaceRoute(station, url, timezone, now=new Date()) {
     const rows=db.history(limit+1,offset);
     return {status:200,body:{timezone,items:rows.slice(0,limit).map(formatHistory),offset,hasMore:rows.length>limit}};
   }
-  const saved=db.loadStation(),config=saved?.config;
-  const playlists=(config?.playlists??[]).map(p=>({id:p.id,tracks:p.tracks.length,shuffle:p.shuffle,intro:title(p.introJingleId).title,generalEvery:p.jingles.generalEvery,specialEvery:p.jingles.specialEvery}));
+  const saved=db.loadStation(),config=saved?.config,desired=db.loadPending?.()?.config??config;
+  const playlists=(desired?.playlists??[]).map(p=>({id:p.id,tracks:p.tracks.length,shuffle:p.shuffle,intro:title(p.introJingleId).title,generalEvery:p.jingles.generalEvery,specialEvery:p.jingles.specialEvery}));
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(p=>[p.type,p.value]));
   const date=[parts.year,parts.month,parts.day].join('-');
   const campaigns=station.adReport(date).map(r=>({...r,title:title(config.campaigns.find(c=>c.id===r.campaignId)?.assetId).title}));
-  if(path==='/api/v1/programming')return {status:200,body:{revision:saved?.revision??0,playlists,slots:config?.slots??[],campaigns,date,fallbackId:config?.fallbackId??null}};
+  if(path==='/api/v1/programming')return {status:200,body:{revision:saved?.revision??0,playlists,slots:desired?.slots??[],campaigns,date,fallbackId:desired?.fallbackId??null}};
   const status=station.status(),state=db.loadAutomation();
   const active=state?.checkpoint?.outstanding;
   const current=active&&status.playbackOutstanding?{kind:active.kind,playlistId:active.playlistId,startedAt:active.startedAt,durationSeconds:active.durationSeconds,...title(active.assetId)}:null;
-  return {status:200,body:{...status,timezone,date,current,fault:state?.checkpoint?.fault??null,playlistCount:playlists.length,slotCount:config?.slots.length??0,quarantineCount:db.quarantinedAssets().length,campaigns,recent:db.history(5,0).map(formatHistory)}};
+  return {status:200,body:{...status,timezone,date,current,fault:state?.checkpoint?.fault??null,playlistCount:playlists.length,slotCount:desired?.slots.length??0,quarantineCount:db.quarantinedAssets().length,campaigns,recent:db.history(5,0).map(formatHistory)}};
 }

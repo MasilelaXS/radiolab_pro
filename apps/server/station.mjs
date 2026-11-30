@@ -22,7 +22,7 @@ export async function openStation(config) {
     return {
       db,library,
       status(){const station=db.loadStation(),state=db.loadAutomation();return {storage:'ready',configured:!!station,revision:station?.revision??0,pendingConfiguration:!!db.loadPending(),plannerOwned:!!state?.owner,playbackOutstanding:!!state?.playbackId};},
-      save(config,revision){return db.stageStation(config,revision,validate);},
+      save(config,revision,editToken=null){return db.stageStation(config,revision,validate,editToken);},
       adReport(date){const station=db.loadStation();return station?new AdPlanner(station.config.campaigns,new StationClock(config.timezone),db).report(date):[];},
       createAutomation(options){return new PersistentAutomation(db,options);},
       close(){db.close();}

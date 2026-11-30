@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const kinds = ['music', 'jingle', 'advert'];
 const iso = value => new Date(value).toISOString();
@@ -167,21 +167,22 @@ export class RadioDatabase {
   }
   loadPending() {
     const row=this.#db.prepare('SELECT baseRevision,body FROM pending_config WHERE id=1').get();
-    return row?{baseRevision:row.baseRevision,config:{...JSON.parse(row.body),assets:this.#engineAssets()}}:null;
+    return row?{baseRevision:row.baseRevision,editToken:createHash('sha256').update(row.body).digest('hex'),config:{...JSON.parse(row.body),assets:this.#engineAssets()}}:null;
   }
-  stageStation(config, expectedRevision, validate) {
+  stageStation(config, expectedRevision, validate, editToken=null) {
     if(typeof validate!=='function'||config.timezone!==this.#timezone) throw Error('Station validator and matching timezone required');
     return this.#transaction(()=>{
       const station=this.loadStation(), state=this.loadAutomation();
       if(!state) return {pending:false,...this.saveStation(config,expectedRevision,validate)};
       if(!station||station.revision!==expectedRevision) throw Error('Station configuration changed; reload before saving');
-      if(this.loadPending()) throw Error('Cancel pending configuration before staging another');
+      const pending=this.loadPending();
+      if(pending?pending.editToken!==editToken:editToken!==null)throw Error('Pending configuration changed; reload before saving');
       const {assets:_ignored,...body}=config;
       const clean=JSON.parse(JSON.stringify(body));
       validate({...clean,assets:this.#engineAssets()});
       const active=state.checkpoint.playlistId;
       if(active&&!clean.playlists.some(p=>p.id===active)&&!clean.fallbackId) throw Error('Removing active playlist requires a fallback');
-      this.#db.prepare('INSERT INTO pending_config VALUES(1,?,?)').run(expectedRevision,JSON.stringify(clean));
+      this.#db.prepare('INSERT INTO pending_config VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET baseRevision=excluded.baseRevision,body=excluded.body').run(expectedRevision,JSON.stringify(clean));
       return {pending:true,baseRevision:expectedRevision};
     });
   }
