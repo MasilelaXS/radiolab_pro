@@ -9,6 +9,7 @@ const routes = new Map([
   ['/media.mjs', ['media.mjs', 'text/javascript; charset=utf-8']],
   ['/playlists.mjs', ['playlists.mjs', 'text/javascript; charset=utf-8']],
   ['/schedule.mjs', ['schedule.mjs', 'text/javascript; charset=utf-8']],
+  ['/jingles.mjs', ['jingles.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
