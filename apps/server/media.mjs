@@ -51,7 +51,8 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
       try{return {status:200,body:campaignView(station,url,timezone)};}catch(error){if(error instanceof PlaylistError)return {status:error.status,body:{error:error.message}};return {status:503,body:{error:'Campaign service unavailable'}};}
     }
     if(url.pathname==='/api/v1/presenter'&&['GET','HEAD'].includes(req.method)){
-      return {status:200,body:presenter?await presenter.status():{connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false}};
+      const state=presenter?await presenter.status():{connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false};
+      return {status:200,body:{...state,...(lifecycle?{lifecycle:await lifecycle.status(state)}:{})}};
     }
     if(['/api/v1/audio-settings','/api/v1/audio-devices'].includes(url.pathname)&&['GET','HEAD'].includes(req.method)){
       if(!audioSettings)return {status:503,body:{error:'Audio settings unavailable.'}};

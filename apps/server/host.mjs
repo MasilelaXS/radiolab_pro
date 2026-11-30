@@ -13,6 +13,7 @@ const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/icons.mjs', ['icons.mjs', 'text/javascript; charset=utf-8']],
   ['/media.mjs', ['media.mjs', 'text/javascript; charset=utf-8']],
   ['/playlists.mjs', ['playlists.mjs', 'text/javascript; charset=utf-8']],
   ['/schedule.mjs', ['schedule.mjs', 'text/javascript; charset=utf-8']],
@@ -54,7 +55,7 @@ export async function createHost(config, station) {
     let url;try{url=new URL(req.url,origin);}catch{return send(400,'text/plain','Invalid URL');}
     if(auth){
       try{const result=await auth.route(req,url.pathname);if(result)return json(result.status,result.body,result.headers);}catch{return json(503,{error:'Authentication service unavailable.'});}
-      const publicAsset=['GET','HEAD'].includes(req.method)&&['/login','/login.mjs','/styles.css'].includes(req.url);
+      const publicAsset=['GET','HEAD'].includes(req.method)&&['/login','/login.mjs','/styles.css','/icons.mjs'].includes(req.url);
       if(!publicAsset&&!auth.authenticated(req)){
         if(req.url==='/'&&['GET','HEAD'].includes(req.method))return send(302,'text/plain','Sign in required',{Location:'/login'});
         return json(401,{error:'Authentication required.'});

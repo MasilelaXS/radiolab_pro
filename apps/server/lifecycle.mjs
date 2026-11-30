@@ -9,8 +9,8 @@ const check=(ok,status,message)=>{if(!ok)throw new LifecycleError(status,message
 const script=fileURLToPath(new URL('./playout-main.mjs',import.meta.url));
 export function createLifecycle(config,station,presenter,{spawnWorker=spawn,workerArgs=[script,'--listen']}={}){
   let worker=null,lastExit=null,busy=false,closing=false;
-  async function status(){
-    const connection=await presenter.status(),state=station.status(),cfg=station.db.loadStation()?.config;
+  async function status(connection){
+    connection??=await presenter.status();const state=station.status(),cfg=station.db.loadStation()?.config;
     const configured=!!(cfg?.playlists.length&&(cfg.fallbackId||cfg.slots.length));
     const w=worker,matched=!!(w&&connection.connected&&connection.launchId===w.id);
     const phase=w?w.stopping?'stopping':matched?'running':state.plannerOwned?'connecting':'starting':connection.connected?'external':state.plannerOwned?'recovery-required':lastExit&&!lastExit.clean?'failed':'stopped';

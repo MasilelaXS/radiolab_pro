@@ -1,3 +1,5 @@
+import { installIcons } from './icons.mjs';
+installIcons();
 const form=document.getElementById('login-form'),password=document.getElementById('password'),submit=document.getElementById('login-submit'),status=document.getElementById('login-status');
 form.addEventListener('submit',async event=>{
   event.preventDefault();submit.disabled=true;status.textContent='Signing in…';
