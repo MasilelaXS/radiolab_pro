@@ -1,0 +1,107 @@
+name: Windows test installer
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/windows-installer.yml'
+      - 'packaging/windows/**'
+      - 'scripts/package-*.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Fetch and verify private runtimes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'radiolab-runtimes'
+          New-Item -ItemType Directory $root | Out-Null
+          $nodeName = 'node-v22.23.5-win-x64.zip'
+          $nodeZip = Join-Path $root $nodeName
+          $sums = Join-Path $root 'SHASUMS256.txt'
+          Invoke-WebRequest "https://nodejs.org/dist/v22.23.5/$nodeName" -OutFile $nodeZip
+          Invoke-WebRequest 'https://nodejs.org/dist/v22.23.5/SHASUMS256.txt' -OutFile $sums
+          $line = @(Get-Content $sums | Where-Object { $_ -match ('^[a-fA-F0-9]{64}\s+\*?' + [regex]::Escape($nodeName) + '$') })
+          if ($line.Count -ne 1 -or (Get-FileHash $nodeZip).Hash -ine $line[0].Substring(0,64)) { throw 'Node checksum verification failed' }
+          Expand-Archive $nodeZip -DestinationPath $root
+          $nodeDir = Join-Path $root 'node-v22.23.5-win-x64'
+          $ffZip = Join-Path $root 'ffmpeg.zip'
+          $ffSum = Join-Path $root 'ffmpeg.sha256'
+          Invoke-WebRequest 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256' -OutFile $ffSum
+          Invoke-WebRequest 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $ffZip
+          $hash = [regex]::Match((Get-Content $ffSum -Raw), '\b[a-fA-F0-9]{64}\b').Value
+          if (-not $hash -or (Get-FileHash $ffZip).Hash -ine $hash) { throw 'FFmpeg checksum verification failed' }
+          $ffExtract = Join-Path $root 'ffmpeg-extract'
+          Expand-Archive $ffZip -DestinationPath $ffExtract
+          $dirs = @(Get-ChildItem $ffExtract -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'bin\ffplay.exe') })
+          if ($dirs.Count -ne 1) { throw 'Unexpected FFmpeg archive layout' }
+          $ffDir = $dirs[0].FullName
+          if (-not (Test-Path (Join-Path $ffDir 'LICENSE'))) { Copy-Item (Join-Path $ffDir 'LICENSE.txt') (Join-Path $ffDir 'LICENSE') }
+          "PRIVATE_NODE=$nodeDir" >> $env:GITHUB_ENV
+          "PRIVATE_FFMPEG=$ffDir" >> $env:GITHUB_ENV
+      - name: Build private-runtime payload
+        shell: pwsh
+        run: |
+          $node = Join-Path $env:PRIVATE_NODE 'node.exe'
+          $npm = Join-Path $env:PRIVATE_NODE 'node_modules\npm\bin\npm-cli.js'
+          $env:PATH = "$env:PRIVATE_NODE;$env:PATH"
+          & $node $npm ci --include=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $node node_modules/typescript/bin/tsc -p tsconfig.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $node scripts/lint.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP 'radiolab-release'
+          & $node scripts/package-windows.mjs --node-dir $env:PRIVATE_NODE --ffmpeg-dir $env:PRIVATE_FFMPEG --out $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PAYLOAD_DIR=$(Join-Path $out 'payload')" >> $env:GITHUB_ENV
+      - name: Execute real packaged-host smoke test
+        shell: pwsh
+        run: |
+          $env:PATH = "$(Join-Path $env:PAYLOAD_DIR 'runtime\ffmpeg\bin');$env:PATH"
+          & (Join-Path $env:PAYLOAD_DIR 'runtime\node\node.exe') scripts/package-smoke.mjs $env:PAYLOAD_DIR
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile Windows installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler unavailable' }
+          $output = Join-Path $env:RUNNER_TEMP 'radiolab-installer'
+          New-Item -ItemType Directory $output | Out-Null
+          & $iscc "/DPayloadDir=$env:PAYLOAD_DIR" "/O$output" packaging/windows/RadioLabPro.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $output 'RadioLabPro-Setup.exe'
+          if (-not (Test-Path $exe)) { throw 'Installer output missing' }
+          (Get-FileHash $exe).Hash + '  RadioLabPro-Setup.exe' | Set-Content (Join-Path $output 'SHA256.txt')
+          "INSTALLER_DIR=$output" >> $env:GITHUB_ENV
+      - name: Smoke-test silent per-user installation
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:INSTALLER_DIR 'RadioLabPro-Setup.exe'
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exit $($p.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'RadioLabProApp'
+          $env:PATH = "$(Join-Path $app 'runtime\ffmpeg\bin');$env:PATH"
+          & (Join-Path $app 'runtime\node\node.exe') scripts/package-smoke.mjs $app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RadioLabPro-Windows-Test-Installer
+          path: |
+            ${{ env.INSTALLER_DIR }}/RadioLabPro-Setup.exe
+            ${{ env.INSTALLER_DIR }}/SHA256.txt
+          if-no-files-found: error
+          retention-days: 30
