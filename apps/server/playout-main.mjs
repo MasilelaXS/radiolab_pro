@@ -68,7 +68,7 @@ try {
           }
           sink=writableSink(output);
           const guardedSink={async write(buffer){if(playerFailure||selected?.failure)throw playerFailure??selected.failure;await sink.write(buffer);if(playerFailure||selected?.failure)throw playerFailure??selected.failure;}};
-          live=new LivePlayout({controller,library:station.library,sink:guardedSink,presenter,emergency,onEvent:event=>console.error(JSON.stringify(event))});
+          live=new LivePlayout({controller,library:station.library,sink:guardedSink,presenter,emergency,musicFade:settings.musicFade,onEvent:event=>console.error(JSON.stringify(event))});
           try{control=await openPresenterControl(config.dataDir,presenterActions({live,controller,station,presenter,capture,launchId:process.env.RADIOLAB_LAUNCH_ID??null,requestStop:abort}));}catch{console.error('Presenter control unavailable; playout continues.');}
           // LivePlayout owns release once run begins. A release failure is fatal.
           controller=undefined;

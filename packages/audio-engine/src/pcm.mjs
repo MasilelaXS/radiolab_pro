@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { waveformAccumulator } from './studio-metrics.mjs';
 export const SAMPLE_RATE=48000, CHANNELS=2, FRAME_BYTES=4;
 const BLOCK=4096, MAX_FADE=5*SAMPLE_RATE, PEAK=Math.floor(32767*10**(-1/20));
 const kinds=new Set(['music','intro','jingle','advert']);
@@ -68,15 +69,15 @@ export async function* renderPcm(items,options={}) {
     }
   } finally {await file?.close();await nextFile?.close();await iterator.return?.();}
 }
-export async function inspectSilence(item,{thresholdDb=-50}={}) {
+export async function inspectSilence(item,{thresholdDb=-50,waveformBins=0,signal}={}) {
   check(item);if(!Number.isFinite(thresholdDb)||thresholdDb>0||thresholdDb<-100)throw Error('Invalid silence threshold');
-  const threshold=32768*10**(thresholdDb/20),file=await open(item.path,'r');let first=-1,last=-1;
+  const threshold=32768*10**(thresholdDb/20),file=await open(item.path,'r');let first=-1,last=-1;const waveform=waveformBins?waveformAccumulator(item.frames,waveformBins):null;
   try {
     for(let pos=0;pos<item.frames;) {
-      const count=Math.min(BLOCK,item.frames-pos),buf=await read(file,pos,count);
-      for(let f=0;f<count;f++) if(Math.max(Math.abs(buf.readInt16LE(f*4)),Math.abs(buf.readInt16LE(f*4+2)))>=threshold) {if(first<0)first=pos+f;last=pos+f;}
+      signal?.throwIfAborted();const count=Math.min(BLOCK,item.frames-pos),buf=await read(file,pos,count);
+      for(let f=0;f<count;f++){const peak=Math.max(Math.abs(buf.readInt16LE(f*4)),Math.abs(buf.readInt16LE(f*4+2)));if(peak>=threshold){if(first<0)first=pos+f;last=pos+f;}waveform?.add(pos+f,peak);}
       pos+=count;
     }
-    return {silent:first<0,leadingFrames:first<0?item.frames:first,trailingFrames:last<0?item.frames:item.frames-1-last};
+    return {silent:first<0,leadingFrames:first<0?item.frames:first,trailingFrames:last<0?item.frames:item.frames-1-last,...(waveform?{waveform:waveform.snapshot()}:{})};
   } finally {await file.close();}
 }

@@ -15,8 +15,12 @@ export function presenterActions({live,controller,station,presenter,capture,sess
   const micAvailable=()=>!!capture&&!capture.failed;
   const asset=id=>{const a=db.getAsset(id);return {title:a?.title??'Unavailable media',artist:a?.artist??''};};
   function status(){
-    const cp=controller.status(),item=live.current;
-    return {connected:true,session,launchId,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+    const cp=db.loadAutomation?.()?.checkpoint??controller.status(),item=live.current;
+    const studio=live.studioStatus?.()??null;
+    if(studio)for(const key of ['current','outgoing','next'])if(studio[key])Object.assign(studio[key],asset(studio[key].assetId));
+    const playlist=cp.playlistId?db.loadStation?.()?.config.playlists.find(p=>p.id===cp.playlistId):null;
+    const playlistTracks=playlist?.tracks.slice(0,100).map(id=>({id,...asset(id),durationSeconds:db.getAsset(id)?.durationSeconds??0}))??[];
+    return {connected:true,session,launchId,studio,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length,tracks:playlistTracks}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
     check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');
@@ -24,6 +28,14 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     if(body.action==='stop'){
       check(typeof requestStop==='function',409,'This playout session cannot be stopped remotely.');
       requestStop();return {accepted:true,message:'Graceful stop requested.'};
+    }
+    if(body.action==='master-gain'){
+      check(Number.isFinite(body.gainDb)&&body.gainDb>=-30&&body.gainDb<=0&&typeof live.setMasterGain==='function',400,'Master gain must be between -30 and 0 dB.');
+      live.setMasterGain(body.gainDb);return {accepted:true,message:'Master output gain updated.'};
+    }
+    if(body.action==='crossfade'){
+      check(Number.isFinite(body.seconds)&&body.seconds>=0&&body.seconds<=5&&typeof live.setMusicFade==='function',400,'Crossfade must be between zero and five seconds.');
+      live.setMusicFade(body.seconds);return {accepted:true,message:'Crossfade updated for the next planned transition.'};
     }
     if(body.action==='skip'){
       check(typeof body.playbackId==='string'&&live.current?.playbackId===body.playbackId&&live.current.kind==='music',409,'The selected song is no longer playing.');

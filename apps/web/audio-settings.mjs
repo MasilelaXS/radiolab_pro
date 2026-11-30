@@ -7,7 +7,7 @@ function numeric(value,min,max){const n=el('input');n.type='number';n.min=min;n.
 export function renderAudioSettings(view,data,reload){
   const section=el('section',undefined,'panel'),form=el('div',undefined,'audio-form'),s=data.settings;
   let outputs=s.output?[s.output]:[],microphones=s.microphone?[s.microphone]:[],busy=false;
-  const output=el('select'),mic=el('select'),gain=numeric(s.micGainDb,-24,18),duck=numeric(s.duckDb,-36,0),retries=numeric(s.outputRetries,0,10),status=el('p',undefined,'muted');
+  const output=el('select'),mic=el('select'),gain=numeric(s.micGainDb,-24,18),duck=numeric(s.duckDb,-36,0),retries=numeric(s.outputRetries,0,10),fade=numeric(s.musicFade??4,0,5),status=el('p',undefined,'muted');
   status.setAttribute('role','status');
   const outputKey=d=>JSON.stringify([d.id,d.name,d.hostApi]);
   function populate(o,m){output.replaceChildren();mic.replaceChildren();option(output,'','System default (FFplay)');for(const d of outputs)option(output,outputKey(d),d.name+' · '+d.hostApi+' · #'+d.id);output.value=o;option(mic,'','Disabled');for(const d of microphones)option(mic,d,d);mic.value=m;}
@@ -23,12 +23,12 @@ export function renderAudioSettings(view,data,reload){
     }catch(e){status.textContent=e.message;status.className='bad';}finally{setBusy(false);}
   });
   const save=button('Save audio settings',async()=>{
-    if(busy)return;if([gain,duck,retries].some(n=>!n.value||!n.checkValidity())){status.textContent='Check the gain, ducking and retry ranges.';status.className='bad';return;}
+    if(busy)return;if([gain,duck,retries,fade].some(n=>!n.value||!n.checkValidity())){status.textContent='Check the gain, ducking and retry ranges.';status.className='bad';return;}
     const selected=output.value?outputs.find(d=>outputKey(d)===output.value):null;
     setBusy(true);status.textContent='Saving…';status.className='muted';
-    try{const r=await write('audio-settings-save',{revision:data.revision,settings:{output:selected,microphone:mic.value||null,micGainDb:Number(gain.value),duckDb:Number(duck.value),outputRetries:Number(retries.value)}});data=r;status.textContent='Saved. Restart playout to apply these settings. Microphone starts muted.';status.className='good';}catch(e){status.textContent=e.message;status.className='bad';}finally{setBusy(false);}
+    try{const r=await write('audio-settings-save',{revision:data.revision,settings:{output:selected,microphone:mic.value||null,micGainDb:Number(gain.value),duckDb:Number(duck.value),outputRetries:Number(retries.value),musicFade:Number(fade.value)}});data=r;status.textContent='Saved. Restart playout to apply these settings. Microphone starts muted.';status.className='good';}catch(e){status.textContent=e.message;status.className='bad';}finally{setBusy(false);}
   });
   section.append(el('h2','Audio devices'),el('p','Saved preferences apply on the next normal playout startup, not to the current on-air session.','muted'),discover,form);
-  form.append(field('Output device',output),field('Microphone device',mic),el('h2','Mixer and recovery'),field('Microphone gain (dB)',gain),field('Music ducking (dB)',duck),field('Output recovery retries',retries),el('p','48 kHz · Stereo · 16-bit PCM. The microphone always starts muted unless explicitly enabled by a CLI flag. Use the Presenter Console for temporary on-air adjustments.','muted'),save,status);
+  form.append(field('Output device',output),field('Microphone device',mic),el('h2','Mixer and recovery'),field('Microphone gain (dB)',gain),field('Music ducking (dB)',duck),field('Music crossfade duration (seconds)',fade),field('Output recovery retries',retries),el('p','48 kHz · Stereo · 16-bit PCM. The microphone always starts muted unless explicitly enabled by a CLI flag. Use the Presenter Console for temporary on-air adjustments.','muted'),save,status);
   view.replaceChildren(section);
 }

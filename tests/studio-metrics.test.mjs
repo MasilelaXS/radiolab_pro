@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { waveformAccumulator,measurePcm,applyMasterGain,transitionWindow,transitionProgress,skipGain } from '../packages/audio-engine/src/studio-metrics.mjs';
+test('waveform bins contain real absolute peaks',()=>{const a=waveformAccumulator(8,4);[0,32768,16384,8192,0,0,4096,0].forEach((p,i)=>a.add(i,p));assert.deepEqual(a.snapshot(),[1,.5,0,.125]);});
+test('real stereo PCM meter distinguishes channels and silence',()=>{const b=Buffer.alloc(192);for(let i=0;i<b.length;i+=4){b.writeInt16LE(16384,i);b.writeInt16LE(-8192,i+2);}const m=measurePcm(b);assert.equal(m.leftDb,-6);assert.equal(m.rightDb,-12);assert.ok(m.scope.every(x=>x===.5));assert.equal(measurePcm(Buffer.alloc(192)).leftDb,-90.3);});
+test('master attenuation is nonmutating and stereo preserving',()=>{const b=Buffer.alloc(4);b.writeInt16LE(20000,0);b.writeInt16LE(-10000,2);const a=applyMasterGain(b,-6.020599913279624);assert.equal(a.readInt16LE(0),10000);assert.equal(a.readInt16LE(2),-5000);assert.equal(b.readInt16LE(0),20000);assert.throws(()=>applyMasterGain(b,1));});
+test('adaptive crossfade window shifts for measured leading and trailing silence while retaining endpoints',()=>{const w=transitionWindow(1001,100,200);assert.deepEqual(w,{start:100,end:800});assert.equal(transitionProgress(0,w),0);assert.equal(transitionProgress(450,w),.5);assert.equal(transitionProgress(1000,w),1);assert.deepEqual(transitionWindow(1001,10000,10000),{start:350,end:650});});
+test('skip envelope spans blocks with no discontinuity',()=>{const n=12000;assert.equal(skipGain(0,n),1);assert.equal(skipGain(n-1,n),0);assert.ok(Math.abs(skipGain(960,n)-skipGain(959,n))<.0001);assert.equal(skipGain(0,1),0);});

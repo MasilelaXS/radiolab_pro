@@ -5,14 +5,15 @@ export class AudioSettingsError extends Error {constructor(status,message){super
 const check=(ok,status,message)=>{if(!ok)throw new AudioSettingsError(status,message);};
 const text=x=>typeof x==='string'&&x.trim().length>0&&x.length<=512&&!/[\x00-\x1f]/.test(x);
 const range=(x,a,b)=>Number.isFinite(x)&&x>=a&&x<=b;
-const defaults=()=>({output:null,microphone:null,micGainDb:0,duckDb:-15,outputRetries:3});
+const defaults=()=>({output:null,microphone:null,micGainDb:0,duckDb:-15,outputRetries:3,musicFade:4});
 export function validateAudioSettings(s){
   check(s&&typeof s==='object'&&!Array.isArray(s),400,'Invalid audio settings.');
   const o=s.output;
   check(o===null||o&&Number.isSafeInteger(o.id)&&o.id>=0&&text(o.name)&&text(o.hostApi),400,'Invalid output selection.');
   check(s.microphone===null||text(s.microphone),400,'Invalid microphone selection.');
   check(range(s.micGainDb,-24,18)&&range(s.duckDb,-36,0)&&Number.isSafeInteger(s.outputRetries)&&range(s.outputRetries,0,10),400,'Invalid gain, ducking or retry settings.');
-  return {output:o===null?null:{id:o.id,name:o.name,hostApi:o.hostApi},microphone:s.microphone,micGainDb:s.micGainDb,duckDb:s.duckDb,outputRetries:s.outputRetries};
+  const musicFade=s.musicFade??4;check(range(musicFade,0,5),400,'Crossfade must be between zero and five seconds.');
+  return {musicFade,output:o===null?null:{id:o.id,name:o.name,hostApi:o.hostApi},microphone:s.microphone,micGainDb:s.micGainDb,duckDb:s.duckDb,outputRetries:s.outputRetries};
 }
 const pathFor=dir=>join(dir,'audio-settings.json');
 export async function readAudioSettings(dir){
