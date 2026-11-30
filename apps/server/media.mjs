@@ -5,12 +5,14 @@ import { join, extname } from 'node:path';
 import { playlistView, mutatePlaylist, PlaylistError } from './playlists.mjs';
 import { scheduleView, mutateSchedule } from './schedule.mjs';
 import { jingleView, saveJingles } from './jingles.mjs';
+import { campaignView, mutateCampaign } from './campaigns.mjs';
 
 const uploadLimit=128*1024*1024, jsonLimit=16384;
 const extensions=new Set(['.mp3','.wav','.flac','.ogg','.opus','.aac','.m4a']);
 const playlistActions=new Set(['playlist-save','playlist-delete','playlist-cancel']);
 const scheduleActions=new Set(['schedule-save','schedule-delete']);
-const actions=new Set(['import','edit','archive','restore','repair',...playlistActions,...scheduleActions,'jingle-save']);
+const campaignActions=new Set(['campaign-save','campaign-delete','campaign-limit']);
+const actions=new Set(['import','edit','archive','restore','repair',...playlistActions,...scheduleActions,'jingle-save',...campaignActions]);
 const assetView=a=>({id:a.id,kind:a.kind,title:a.title,artist:a.artist,durationSeconds:a.durationSeconds,archived:!!a.archived});
 class RequestError extends Error {constructor(status,message){super(message);this.status=status;}}
 function check(ok,status,message){if(!ok)throw new RequestError(status,message);}
@@ -42,6 +44,9 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
     if(url.pathname==='/api/v1/jingles'&&['GET','HEAD'].includes(req.method)){
       try{return {status:200,body:jingleView(station,timezone)};}catch{return {status:503,body:{error:'Jingle service unavailable'}};}
     }
+    if(url.pathname==='/api/v1/campaigns'&&['GET','HEAD'].includes(req.method)){
+      try{return {status:200,body:campaignView(station,url,timezone)};}catch(error){if(error instanceof PlaylistError)return {status:error.status,body:{error:error.message}};return {status:503,body:{error:'Campaign service unavailable'}};}
+    }
     const action=url.pathname.startsWith('/api/v1/media/')?url.pathname.slice('/api/v1/media/'.length):'';
     if(!actions.has(action)||req.method!=='POST')return null;
     try{
@@ -62,6 +67,7 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
             return {status:result.duplicate?200:201,body:{asset:assetView(result.asset),duplicate:result.duplicate}};
           }finally{try{await file?.close();}finally{await rm(dir,{recursive:true,force:true});}}
         }
+        if(campaignActions.has(action))return {status:200,body:mutateCampaign(station,action,await jsonBody(req),timezone)};
         if(action==='jingle-save')return {status:200,body:saveJingles(station,await jsonBody(req,512*1024),timezone)};
         if(scheduleActions.has(action))return {status:200,body:mutateSchedule(station,action,await jsonBody(req))};
         if(playlistActions.has(action))return {status:200,body:mutatePlaylist(station,action,await jsonBody(req,512*1024),timezone)};
