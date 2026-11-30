@@ -37,33 +37,36 @@ function artwork(variant=''){
 function deck(label,d,rate,style){
   const p=el('section',undefined,'studio-deck '+(style==='gold'?'deck-next':'deck-primary')),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
   const heading=el('div',undefined,'deck-heading'),details=el('div',undefined,'deck-detail');
-  details.append(el('div',label+' · '+(d?.state??'empty'),'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind,d?.playlistId].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
+  details.append(el('div',label+' · '+(d?.state??'empty'),'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
   heading.append(artwork(style==='gold'?'next-art':''),details);p.append(heading,wave(d?.waveform,total?Math.min(1,seconds/total):0,style));
-  const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));p.append(time);
-  if(d?.trimmedFrames)p.append(el('small','Silence trimmed · '+(d.trimmedFrames/rate).toFixed(1)+' s','trim-note'));
+  const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));if(d?.trimmedFrames){time.title='Silence trimmed: '+(d.trimmedFrames/rate).toFixed(1)+' s';}p.append(time);
   return p;
 }
 function meter(label,value){
   const row=el('div',undefined,'studio-meter'),bar=el('meter');bar.min=-60;bar.max=0;bar.low=-36;bar.high=-6;bar.optimum=-12;bar.value=Math.max(-60,Math.min(0,value??-60));bar.setAttribute('aria-label',label+' peak dBFS');row.append(el('strong',label),bar,el('span',Number.isFinite(value)&&value>-60?value.toFixed(1)+' dBFS':'−∞ dBFS','muted'));return row;
 }
 function studioPanel(data,execute,transport,extras,previousOpen){
-  const s=data.studio,root=el('div',undefined,'studio-layout'),left=el('div',undefined,'studio-main'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
+  const s=data.studio,root=el('div',undefined,'studio-workspace'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
   const first=s?.outgoing??s?.current,second=s?.outgoing?s.current:s?.next;
-  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),transport,deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));left.append(decks);
-  const mix=el('section',undefined,'panel studio-mixer'),head=el('div',undefined,'studio-section-head');head.append(el('h2','Output level'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
+  decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport,decks);
+  const mix=el('section',undefined,'studio-output'),head=el('div',undefined,'studio-section-head');head.append(el('h2','Output'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
   const live=s?.meter&&Date.now()-s.meter.at<2500?s.meter:null;
   const scope=wave(live?.scope,1);scope.classList.add('studio-scope');mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb));
-  if(s?.transition){const p=el('progress',undefined,'crossfade-progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');mix.append(el('p','Crossfading · '+(s.transition.frames/rate).toFixed(1)+' seconds'),p);}
+  if(s?.transition){const p=el('progress',undefined,'crossfade-progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');const transition=el('div',undefined,'transition-strip');transition.append(el('span','Crossfade · '+(s.transition.frames/rate).toFixed(1)+' s'),p);decks.append(transition);}
   const g=s?.masterGainDb??0,f=s?.musicFade??4;
   const gain=el('input');gain.type='range';gain.min='-30';gain.max='0';gain.step='1';gain.value=g;gain.disabled=!s;gain.setAttribute('aria-label','Master volume in decibels');
   const gainLabel=el('strong',g+' dB');gain.addEventListener('input',()=>{gainLabel.textContent=gain.value+' dB';});gain.addEventListener('change',()=>{void execute('master-gain',{gainDb:Number(gain.value)});});
   const fade=el('select');fade.setAttribute('aria-label','Music crossfade duration');for(let i=0;i<=5;i++){const o=el('option',i===0?'Off':i+' sec');o.value=i;fade.append(o);}fade.value=String(f);fade.disabled=!s;fade.addEventListener('change',()=>{void execute('crossfade',{seconds:Number(fade.value)});});
   const gainRow=el('label',undefined,'mixer-control'),fadeRow=el('label',undefined,'mixer-control');gainRow.append(icon('volume-2'),el('span','Master'),gain,gainLabel);fadeRow.append(icon('shuffle'),el('span','Crossfade'),fade);
-  mix.append(gainRow);
-  const advanced=el('details',undefined,'studio-advanced');advanced.open=previousOpen;const summary=el('summary','Audio & presenter tools');summary.prepend(icon('sliders'));advanced.append(summary,fadeRow,scope,el('small','Live mixer changes apply to this session. Save defaults in Audio settings.','muted'),extras);
-  left.append(mix,advanced);root.append(left);
-  const queue=el('section',undefined,'panel studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head');qhead.append(el('h2',p?.id??'Active playlist'),el('span',p?p.total+' songs':'0 songs','playlist-count'));queue.append(qhead);
-  queue.append(el('p',p?(p.shuffle?'Shuffle rotation':'Configured order'):'Create a playlist to get started.','muted'));
+  const advanced=el('details',undefined,'studio-advanced');advanced.open=previousOpen;
+  const summary=el('summary','Tools');summary.prepend(icon('sliders'));summary.title='Audio and presenter tools';
+  const pop=el('div',undefined,'studio-tools-popover'),popHead=el('div',undefined,'studio-section-head'),close=button('Close',()=>{advanced.open=false;summary.focus();});popHead.append(el('h2','Audio & presenter tools'),close);pop.append(popHead,scope,el('small','Live mixer changes apply to this session. Save defaults in Audio settings.','muted'),extras);advanced.append(summary,pop);
+  advanced.addEventListener('keydown',e=>{if(e.key==='Escape'&&advanced.open){e.stopPropagation();advanced.open=false;summary.focus();}});
+  const controls=el('div',undefined,'studio-mix-controls');controls.append(gainRow,fadeRow);
+  const bottom=el('div',undefined,'studio-bottom');bottom.append(mix,controls,advanced);
+  const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a',p?'Manage playlist':'Open playlists','text-link');link.href='#playlists';
+  playlistTitle.append(el('h2',p?.id??'Active playlist'),el('span',p?p.total+' songs · '+(p.shuffle?'Shuffle':'Sequential'):'No playlist selected','playlist-count'));
+  qhead.append(playlistTitle,link);queue.append(qhead);
   if(p){const list=el('ol',undefined,'studio-queue');for(const [i,a] of p.tracks.entries()){
     const row=el('li'),active=a.id===s?.current?.assetId,next=a.id===s?.next?.assetId,number=el('span',String(i+1).padStart(2,'0'),'track-index'),meta=el('span',undefined,'track-meta');
     if(active){row.className='track-playing';number.replaceChildren(icon('activity'));}
@@ -71,7 +74,7 @@ function studioPanel(data,execute,transport,extras,previousOpen){
     meta.append(el('strong',a.title),el('small',a.artist||'Music'));row.append(number,meta,el('span',active?'Playing':next?'Up next':clock(a.durationSeconds),'track-duration'));list.append(row);
   }queue.append(list);if(p.total>p.tracks.length)queue.append(el('small','Showing '+p.tracks.length+' of '+p.total+' songs.','muted'));}
   else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p','No active playlist'));queue.append(empty);}
-  const link=el('a',p?'Manage playlist':'Open playlists','text-link');link.href='#playlists';queue.append(link);root.append(queue);return root;
+  root.append(queue,bottom);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.
 const instances=new WeakMap();
@@ -133,17 +136,17 @@ function startLiveUpdates(view,instance,reload){
 export function renderPresenter(view,data,reload){
   const signature=structuralKey(data),previous=instances.get(view);
   if(previous?.root.isConnected&&previous.signature===signature){previous.apply(data.studio,data.connected);return;}
-  const previousOpen=previous?.root.querySelector('.studio-advanced')?.open??false;
-  const scroll=previous?.root.querySelector('.studio-queue')?.scrollTop??0;
+  const previousOpen=!!(previous?.root.isConnected&&previous.root.querySelector('.studio-advanced')?.open);
+  const scroll=previous?.root.isConnected?(previous.root.querySelector('.studio-queue')?.scrollTop??0):0;
   previous?.stop?.();
   const root=el('div',undefined,'studio-root'),section=el('section',undefined,'studio-transport'),current=data.current,mic=data.microphone??{},life=data.lifecycle??{};
-  const feedback=el('p',notice,noticeFailed?'bad':'muted');feedback.setAttribute('role','status');root.append(feedback);
+  const feedback=el('p',notice,noticeFailed?'bad studio-feedback':'muted studio-feedback');feedback.setAttribute('role','status');root.append(feedback);
   async function execute(action,fields={}){
     if(root.dataset.presenterBusy)return;
     root.dataset.presenterBusy='true';const before=new Map([...root.querySelectorAll('button,input,select')].map(b=>[b,b.disabled]));for(const b of before.keys())b.disabled=true;
     feedback.textContent='Sending command…';
     try{const r=await command(data,action,fields);notice=r.message;noticeFailed=false;}catch(e){notice=e.message;noticeFailed=true;}
-    finally{delete root.dataset.presenterBusy;for(const [b,disabled] of before)b.disabled=disabled;feedback.textContent=notice;feedback.className=noticeFailed?'bad':'muted';reload();}
+    finally{delete root.dataset.presenterBusy;for(const [b,disabled] of before)b.disabled=disabled;feedback.textContent=notice;feedback.className=noticeFailed?'bad studio-feedback':'muted studio-feedback';reload();}
   }
   const phase=life.phase??(data.connected?'running':'stopped'),online=phase==='running'||phase==='external',pending=['starting','connecting','stopping'].includes(phase);
   const title={running:data.blocked?'Playout blocked':'On air locally',external:data.blocked?'Playout blocked':'On air locally',starting:'Starting station',connecting:'Connecting audio',stopping:'Stopping station',stopped:'Ready to go on air',failed:'Playout failed','recovery-required':'Recovery required'}[phase]??'Station status';
@@ -155,7 +158,7 @@ export function renderPresenter(view,data,reload){
   async function lifecycleCommand(action,body){
     if(root.dataset.presenterBusy)return;root.dataset.presenterBusy='true';
     const controls=[...root.querySelectorAll('button,input,select')],before=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);feedback.textContent=action==='station-start'?'Starting station…':'Stopping station…';
-    try{const r=await write(action,body);notice=r.message;noticeFailed=false;}catch(e){notice=e.message;noticeFailed=true;}finally{delete root.dataset.presenterBusy;controls.forEach((b,i)=>b.disabled=before[i]);feedback.textContent=notice;feedback.className=noticeFailed?'bad':'muted';reload();}
+    try{const r=await write(action,body);notice=r.message;noticeFailed=false;}catch(e){notice=e.message;noticeFailed=true;}finally{delete root.dataset.presenterBusy;controls.forEach((b,i)=>b.disabled=before[i]);feedback.textContent=notice;feedback.className=noticeFailed?'bad studio-feedback':'muted studio-feedback';reload();}
   }
   const startButton=button('Start station',()=>void lifecycleCommand('station-start',{}));startButton.className='station-action start-action';startButton.dataset.icon='play';startButton.disabled=life.canStart===false||data.connected||pending;
   const stopButton=button('Stop station',()=>{const ui=dialog('Stop playout','Stop the current local station? Incomplete audio is not counted as completed.',reload);const b=button('Stop station',async()=>{ui.busy(true);try{const r=await write('station-stop',{launchId:life.launchId??data.launchId,session:life.session??data.session});ui.message(r.message);ui.changed();b.remove();}catch(e){ui.message(e.message,true);}finally{ui.busy(false);}});ui.actions.prepend(b);});stopButton.className='station-action stop-action';stopButton.dataset.icon='square';stopButton.disabled=life.canStop===false||(!data.connected&&!life.managed);
@@ -166,12 +169,12 @@ export function renderPresenter(view,data,reload){
   const extras=el('div',undefined,'studio-extras');extras.append(microphones,jingles);
   // Keep frequent presenter actions one click away, without separate always-visible panels.
   const quick=el('div',undefined,'studio-quick');
-  toggle.className='quick-action';toggle.title=mic.available?'Toggle microphone':'Microphone unavailable';
-  queue.className='quick-action';quick.append(toggle,queue);
+  toggle.className='quick-action';toggle.textContent=mic.muted?'Mic off':'Mic on';toggle.dataset.icon=mic.muted?'mic-off':'mic';toggle.setAttribute('aria-label',mic.muted?'Enable microphone':'Mute microphone');toggle.title=mic.available?(mic.muted?'Enable microphone':'Mute microphone'):'Microphone unavailable';
+  queue.className='quick-action';queue.textContent='Jingle'+(data.queued.length?' ('+data.queued.length+')':'');queue.dataset.icon='headphones';queue.setAttribute('aria-label','Queue a jingle');quick.append(toggle,queue);
   section.append(quick);
-  microphones.prepend(el('p',mic.available?'Microphone gain':'Microphone unavailable','muted'));
+  
   root.append(studioPanel(data,execute,section,extras,previousOpen));
-  const note=el('p','Local playout · TikTok streaming not connected','studio-local-note muted');root.append(note);
+  const note=el('p','Local playout · TikTok not connected','studio-local-note muted');root.append(note);
   view.replaceChildren(root);const list=root.querySelector('.studio-queue');if(list)list.scrollTop=scroll;
   const instance={root,signature,session:data.session,connected:data.connected,original:data.studio,apply:(s,connected)=>updateTelemetry(root,data.studio,s,connected)};
   instances.set(view,instance);startLiveUpdates(view,instance,reload);
