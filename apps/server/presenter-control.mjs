@@ -19,7 +19,7 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     const studio=live.studioStatus?.()??null;
     if(studio)for(const key of ['current','outgoing','next'])if(studio[key])Object.assign(studio[key],asset(studio[key].assetId));
     const playlist=cp.playlistId?db.loadStation?.()?.config.playlists.find(p=>p.id===cp.playlistId):null;
-    const playlistTracks=playlist?.tracks.slice(0,100).map(id=>({id,...asset(id),durationSeconds:db.getAsset(id)?.durationSeconds??0}))??[];
+    const playlistTracks=playlist?.tracks.slice(0,100).map(id=>{const a=db.getAsset(id);return {id,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};})??[];
     return {connected:true,session,launchId,studio,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length,tracks:playlistTracks}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
@@ -57,7 +57,8 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     }
     throw new ControlError(400,'Unknown presenter command.');
   }
-  return {session,status,command};
+  const telemetry=()=>({connected:true,session,studio:live.studioStatus?.({compact:true})??null});
+  return {session,status,telemetry,command};
 }
 // Private, per-playout-session HTTP bridge. Only local processes able to read
 // the station data directory receive the credential; never send it to browsers.
@@ -69,6 +70,7 @@ export async function openPresenterControl(dataDir,actions){
       const supplied=req.headers.authorization;
       check(active&&req.headers.host==='127.0.0.1:'+server.address().port&&typeof supplied==='string'&&/^Bearer [a-f0-9]{64}$/.test(supplied)&&timingSafeEqual(Buffer.from(supplied.slice(7)),Buffer.from(token)),403,'Control access denied.');
       if(req.method==='GET'&&req.url==='/status')return send(200,actions.status());
+      if(req.method==='GET'&&req.url==='/telemetry')return send(200,actions.telemetry());
       check(req.method==='POST'&&req.url==='/command',404,'Unknown control route.');
       check(req.headers['content-type']==='application/json',415,'JSON required.');
       const length=req.headers['content-length'];check(typeof length==='string'&&/^\d+$/.test(length)&&Number(length)>0&&Number(length)<=4096,413,'Invalid command size.');
@@ -87,15 +89,15 @@ export async function openPresenterControl(dataDir,actions){
   }catch(e){await close();throw e;}finally{await rm(temp,{force:true});}
 }
 export function presenterClient(dataDir,{timeoutMs=2000}={}){
-  async function call(body){
+  async function call(body,telemetry=false){
     try{
       const d=JSON.parse(await readFile(descriptor(dataDir),'utf8'));
       check(Number.isInteger(d.port)&&d.port>0&&d.port<=65535&&typeof d.token==='string'&&/^[a-f0-9]{64}$/.test(d.token)&&typeof d.session==='string',503,'Playout control unavailable.');
       if(body)check(body.session===d.session,409,'Playout session changed. Refresh before sending commands.');
-      const r=await fetch('http://127.0.0.1:'+d.port+(body?'/command':'/status'),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+d.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});
+      const r=await fetch('http://127.0.0.1:'+d.port+(body?'/command':telemetry?'/telemetry':'/status'),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+d.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});
       const result=await r.json();if(!r.ok)throw new ControlError(r.status>=400&&r.status<500?r.status:503,result.error||'Playout control unavailable.');
       if(!body)check(result.connected===true&&result.session===d.session,503,'Playout session unavailable.');return result;
     }catch(e){if(e instanceof ControlError)throw e;throw new ControlError(503,body?'Command acknowledgement unavailable. Refresh before retrying.':'Playout control unavailable.');}
   }
-  return {async status(){try{return await call();}catch{return offline();}},command:body=>call(body)};
+  return {async status(){try{return await call();}catch{return offline();}},async telemetry(){try{return await call(null,true);}catch{return {connected:false,studio:null};}},command:body=>call(body)};
 }

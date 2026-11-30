@@ -21,11 +21,13 @@ function jinglePicker(data,reload){
 const clock=s=>{const n=Math.max(0,Math.floor(s||0));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0');};
 function wave(peaks,progress=0,style='blue'){
   const canvas=el('canvas',undefined,'studio-wave');canvas.width=512;canvas.height=92;canvas.setAttribute('role','img');canvas.setAttribute('aria-label',peaks?.length?'Measured audio waveform':'Waveform unavailable');
-  const ctx=canvas.getContext('2d');if(!ctx)return canvas;
+  paintWave(canvas,peaks,progress,style);return canvas;
+}
+function paintWave(canvas,peaks,progress=0,style='blue'){
+  const ctx=canvas.getContext('2d');if(!ctx)return;
   ctx.fillStyle='#10151d';ctx.fillRect(0,0,512,92);ctx.strokeStyle='#343e4d';ctx.beginPath();ctx.moveTo(0,46);ctx.lineTo(512,46);ctx.stroke();
   if(peaks?.length){const w=512/peaks.length;for(let i=0;i<peaks.length;i++){const h=Math.max(1,Math.min(1,peaks[i])*86);ctx.fillStyle=i/peaks.length<progress?(style==='gold'?'#efc27b':'#83b6ff'):'#536981';ctx.fillRect(i*w,46-h/2,Math.max(1,w-1),h);}if(progress>0){ctx.fillStyle='#f0f3f8';ctx.fillRect(Math.min(510,progress*512),0,2,92);}}
   else{ctx.fillStyle='#b3bdcb';ctx.font='14px Segoe UI';ctx.textAlign='center';ctx.fillText('No decoded waveform',256,50);}
-  return canvas;
 }
 function deck(label,d,rate,style){
   const p=el('section',undefined,'panel studio-deck'),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
@@ -40,9 +42,9 @@ function studioPanel(data,execute){
   const s=data.studio,root=el('div'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
   const first=s?.outgoing??s?.current,second=s?.outgoing?s.current:s?.next;
   decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue'),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(decks);
-  const mix=el('section',undefined,'panel'),actions=el('div',undefined,'row-actions');mix.append(el('h2','Master output'),el('p',s?'Engine state: '+s.phase:'Start playout to receive audio measurements.','muted'));
+  const mix=el('section',undefined,'panel'),actions=el('div',undefined,'row-actions');mix.append(el('h2','Master output'),el('p',s?'Engine state: '+s.phase:'Start playout to receive audio measurements.','muted studio-phase'));
   const live=s?.meter&&Date.now()-s.meter.at<2500?s.meter:null;
-  mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb),wave(live?.scope,1));
+  const scope=wave(live?.scope,1);scope.classList.add('studio-scope');mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb),scope);
   if(s?.transition){const p=el('progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');mix.append(el('p','Crossfading · '+(s.transition.frames/rate).toFixed(1)+' seconds'),p);}
   const g=s?.masterGainDb??0,f=s?.musicFade??4;
   const down=button('Master −3 dB',()=>void execute('master-gain',{gainDb:Math.max(-30,g-3)})),up=button('Master +3 dB',()=>void execute('master-gain',{gainDb:Math.min(0,g+3)})),shorter=button('Fade −1 s',()=>void execute('crossfade',{seconds:Math.max(0,f-1)})),longer=button('Fade +1 s',()=>void execute('crossfade',{seconds:Math.min(5,f+1)}));
@@ -53,7 +55,67 @@ function studioPanel(data,execute){
   if(p){const list=el('ol',undefined,'studio-queue');for(const a of p.tracks){const row=el('li'),active=a.id===s?.current?.assetId,next=a.id===s?.next?.assetId;row.append(el('span',a.title+(a.artist?' · '+a.artist:'')),el('span',active?'Playing':next?'Up next':clock(a.durationSeconds),active?'good':next?'warn':'muted'));list.append(row);}queue.append(list);if(p.total>p.tracks.length)queue.append(el('p','Showing first '+p.tracks.length+' tracks. Open Playlists for the full configured list.','muted'));}
   root.append(queue);return root;
 }
+// The metadata render is separate from the lightweight audio telemetry loop.
+const instances=new WeakMap();
+const identity=d=>d?[d.assetId,d.playbackId,d.state,d.frames,d.waveform?.length??0]:null;
+function structuralKey(d){
+  const s=d.studio;
+  return JSON.stringify([d.connected,d.session,d.launchId,d.current,d.microphone,d.queued,d.blocked,d.playlist,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
+}
+const deckIdentity=d=>d?JSON.stringify([d.assetId,d.playbackId,d.frames]):'null';
+function decksFor(s){return [s?.outgoing??s?.current,s?.outgoing?s.current:s?.next];}
+function updateTelemetry(root,original,s,connected){
+  const [a,b]=decksFor(s),[oa,ob]=decksFor(original);
+  const panels=root.querySelectorAll('.studio-deck');
+  [a,b].forEach((d,i)=>{
+    const old=[oa,ob][i],panel=panels[i];
+    if(!panel||!d||!old||deckIdentity(d)!==deckIdentity(old))return;
+    const rate=s.sampleRate||48000,elapsed=d.position/rate,total=(d.frames??0)/rate,progress=total?Math.max(0,Math.min(1,elapsed/total)):0;
+    const canvas=panel.querySelector('canvas'),pixel=Math.floor(progress*512);
+    if(canvas.dataset.pixel!==String(pixel)){paintWave(canvas,old.waveform,progress,i?'gold':'blue');canvas.dataset.pixel=String(pixel);}
+    panel.querySelector('.studio-times strong').textContent=clock(elapsed);
+    panel.querySelector('.studio-times span').textContent=total?'−'+clock(Math.max(0,total-elapsed))+' remaining':'—';
+  });
+  const phase=root.querySelector('.studio-phase');
+  phase.textContent=!connected?'Live telemetry disconnected':s?'Engine state: '+s.phase:'Waiting for playout telemetry';
+  const sample=connected&&s?.meter&&Date.now()-s.meter.at<1200?s.meter:null;
+  root.querySelectorAll('.studio-meter').forEach((row,i)=>{const value=i?sample?.rightDb:sample?.leftDb;row.querySelector('meter').value=Math.max(-60,Math.min(0,value??-60));row.querySelector('span').textContent=Number.isFinite(value)&&value>-60?value.toFixed(1)+' dBFS':'−∞ dBFS';});
+  paintWave(root.querySelector('.studio-scope'),sample?.scope,1);
+  const progress=root.querySelector('progress');
+  if(progress&&s?.transition){progress.max=s.transition.frames;progress.value=s.transition.position;}
+}
+function startLiveUpdates(view,instance,reload){
+  let stopped=false,metadataInFlight=false,lastMetadata=0,timer;
+  const root=instance.root;
+  const active=()=>!stopped&&root.isConnected&&instances.get(view)===instance;
+  const read=async path=>{const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(1500)});if(r.status===401){location.replace('/login');throw Error('Session expired');}if(!r.ok)throw Error('Studio request failed');return r.json();};
+  const metadata=async()=>{
+    if(!active()||metadataInFlight||root.dataset.presenterBusy||document.querySelector('dialog[open]'))return;
+    metadataInFlight=true;lastMetadata=performance.now();
+    try{const d=await read('/api/v1/presenter');if(active()&&!root.dataset.presenterBusy&&!document.querySelector('dialog[open]'))renderPresenter(view,d,reload);}
+    catch{}finally{metadataInFlight=false;}
+  };
+  async function tick(){
+    if(!active())return;
+    if(document.hidden){timer=setTimeout(tick,500);return;}
+    const began=performance.now();
+    try{
+      const d=await read('/api/v1/studio-telemetry');
+      if(!active())return;
+      instance.apply(d.session===instance.session?d.studio:null,d.connected&&d.session===instance.session);
+      const incoming=d.studio;
+      const different=d.connected!==instance.connected||d.session!==instance.session||JSON.stringify(decksFor(incoming).map(deckIdentity))!==JSON.stringify(decksFor(instance.original).map(deckIdentity))||!!incoming?.transition!==!!instance.original?.transition;
+      if(performance.now()-lastMetadata>1000||different&&performance.now()-lastMetadata>250)void metadata();
+    }catch{if(active())instance.apply(null,false);if(performance.now()-lastMetadata>1000)void metadata();}
+    finally{if(active())timer=setTimeout(tick,Math.max(20,100-(performance.now()-began)));}
+  }
+  instance.stop=()=>{stopped=true;clearTimeout(timer);};
+  void tick();
+}
 export function renderPresenter(view,data,reload){
+  const signature=structuralKey(data),previous=instances.get(view);
+  if(previous?.root.isConnected&&previous.signature===signature){previous.apply(data.studio,data.connected);return;}
+  previous?.stop?.();
   const root=el('div'),section=el('section',undefined,'panel'),current=data.current,mic=data.microphone??{};
   const feedback=el('p',notice,noticeFailed?'bad':'muted');feedback.setAttribute('role','status');root.append(feedback);
   async function execute(action,fields={}){
@@ -75,4 +137,6 @@ export function renderPresenter(view,data,reload){
   const actions=el('div',undefined,'row-actions'),toggle=button(mic.muted?'Enable microphone':'Mute microphone',()=>void execute('mute',{muted:!mic.muted})),minus=button('−1 dB',()=>void execute('gain',{gainDb:Math.max(-24,mic.gainDb-1)})),plus=button('+1 dB',()=>void execute('gain',{gainDb:Math.min(18,mic.gainDb+1)}));toggle.disabled=!data.connected||!mic.available;minus.disabled=!data.connected||!mic.available||mic.gainDb<=-24;plus.disabled=!data.connected||!mic.available||mic.gainDb>=18;actions.append(toggle,minus,plus);microphones.append(actions);
   const jingles=el('section',undefined,'panel'),queue=button('Queue jingle',()=>jinglePicker(data,reload));queue.disabled=!data.connected||data.blocked||data.queued.length>=32;jingles.append(el('h2','Manual jingle queue'),queue,el('p','Queued requests: '+data.queued.length+' / 32','muted'));for(const a of data.queued)jingles.append(el('p',a.title));if(!data.queued.length)jingles.append(el('p','No manual jingles queued.','muted'));
   root.append(section,studioPanel(data,execute),microphones,jingles,el('p','Commands are acknowledged by the current playout process. Acknowledgement does not prove that audio reached listeners.','muted'));view.replaceChildren(root);
+  const instance={root,signature,session:data.session,connected:data.connected,original:data.studio,apply:(s,connected)=>updateTelemetry(root,data.studio,s,connected)};
+  instances.set(view,instance);startLiveUpdates(view,instance,reload);
 }

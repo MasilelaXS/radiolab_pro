@@ -63,6 +63,9 @@ export async function createHost(config, station) {
       if(req.url==='/api/v1/auth/session'&&['GET','HEAD'].includes(req.method))return json(200,{enabled:false,authenticated:true});
       if(req.url==='/login'||req.url==='/login.mjs')return send(404,'text/plain','Not found');
     }
+    if(req.method==='GET'&&url.pathname==='/api/v1/studio-telemetry'){
+      return json(200,presenter?await presenter.telemetry():{connected:false,studio:null});
+    }
     try {
       const result=await mediaRoute(req,url,origin);
       if(result)return json(result.status,result.body);

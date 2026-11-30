@@ -74,8 +74,8 @@ export class LivePlayout {
   requestSkip(){if(this.#current?.kind!=='music')return false;this.#skip=true;return true;}
   setMasterGain(db){if(!Number.isFinite(db)||db< -30||db>0)throw Error('Invalid master gain');this.#masterGain=db;}
   setMusicFade(seconds){if(!Number.isFinite(seconds)||seconds<0||seconds>5)throw Error('Invalid crossfade duration');this.musicFade=seconds;}
-  studioStatus(){
-    const project=(item,prepared,position,state)=>item?{assetId:item.assetId,playbackId:item.playbackId??null,playlistId:item.playlistId,kind:item.kind,frames:prepared?.frames??null,position,waveform:prepared?.analysis?.waveform??[],leadingFrames:prepared?.analysis?.leadingFrames??null,trailingFrames:prepared?.analysis?.trailingFrames??null,state}:null;
+  studioStatus({compact=false}={}){
+    const project=(item,prepared,position,state)=>item?{assetId:item.assetId,playbackId:item.playbackId??null,playlistId:item.playlistId,kind:item.kind,frames:prepared?.frames??null,position,...(compact?{}:{waveform:prepared?.analysis?.waveform??[],leadingFrames:prepared?.analysis?.leadingFrames??null,trailingFrames:prepared?.analysis?.trailingFrames??null}),state}:null;
     const deck=d=>d?project(d.item,d.prepared,d.position,d.state):null;
     const next=this.#next;
     return {phase:this.#phase,sampleRate:SAMPLE_RATE,current:deck(this.#deck),outgoing:deck(this.#tail),next:next?project(next.candidate.item,next.result,0,next.error?'failed':next.settled?'ready':'preparing'):null,transition:this.#transition?{...this.#transition}:null,meter:this.#meter?{...this.#meter}:null,musicFade:this.musicFade,masterGainDb:this.#masterGain};
