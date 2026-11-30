@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { readConfig } from './config.mjs';
 import { openStation } from './station.mjs';
+import { openPresenterControl, presenterActions } from './presenter-control.mjs';
 import { LivePlayout, writableSink, PresenterMixer, startMicrophone, listMicrophones, openEmergency, superviseOutput, listOutputDevices, outputDeviceId, openOutputDevice } from '../../packages/audio-engine/src/index.mjs';
 
 let station,capture,emergency,live;
@@ -25,7 +26,7 @@ try {
     if(deviceId!==null&&!device)throw Error('Selected stereo output device not found');
     if(!args.pcm&&!device)execFileSync('ffplay',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
     if(args.emergency)emergency=await openEmergency(resolve(args.emergency),{signal:stop.signal});
-    station=await openStation(readConfig());
+    const config=readConfig();station=await openStation(config);
     if(args.mic){
       capture=startMicrophone(presenter.microphone,args.mic,{onError:error=>console.error('Microphone muted: '+error.message)});
       if(args['mic-on'])presenter.setMuted(false);
@@ -46,7 +47,7 @@ try {
     if(!args.pcm&&process.stdin.isTTY){process.stdin.on('data',key);process.stdin.resume();}
     try {
       await superviseOutput(async attempt=>{
-        let controller,child,childExit,sink,playerFailure,selected;
+        let controller,child,childExit,sink,playerFailure,selected,control;
         try {
           controller=station.createAutomation({recover:attempt===0&&!!args.recover});
           let output=process.stdout;
@@ -62,11 +63,13 @@ try {
           sink=writableSink(output);
           const guardedSink={async write(buffer){if(playerFailure||selected?.failure)throw playerFailure??selected.failure;await sink.write(buffer);if(playerFailure||selected?.failure)throw playerFailure??selected.failure;}};
           live=new LivePlayout({controller,library:station.library,sink:guardedSink,presenter,emergency,onEvent:event=>console.error(JSON.stringify(event))});
+          try{control=await openPresenterControl(config.dataDir,presenterActions({live,controller,station,presenter,capture}));}catch{console.error('Presenter control unavailable; playout continues.');}
           // LivePlayout owns release once run begins. A release failure is fatal.
           controller=undefined;
           await live.run({signal:stop.signal});
         } finally {
           live=undefined;
+          await control?.close();
           try{controller?.release();}finally{
             if(child){child.stdin.end();child.kill();await childExit;}
             await selected?.close();

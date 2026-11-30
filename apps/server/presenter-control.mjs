@@ -1,0 +1,85 @@
+import { createServer } from 'node:http';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { once } from 'node:events';
+
+export class ControlError extends Error {
+  constructor(status,message){super(message);this.status=status;}
+}
+const check=(ok,status,message)=>{if(!ok)throw new ControlError(status,message);};
+const descriptor=dir=>join(dir,'presenter-control.json');
+const offline=()=>({connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false});
+export function presenterActions({live,controller,station,presenter,capture,session=randomUUID()}){
+  const db=station.db;
+  const micAvailable=()=>!!capture&&!capture.failed;
+  const asset=id=>{const a=db.getAsset(id);return {title:a?.title??'Unavailable media',artist:a?.artist??''};};
+  function status(){
+    const cp=controller.status(),item=live.current;
+    return {connected:true,session,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+  }
+  function command(body){
+    check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');
+    const cp=controller.status(); // verifies durable ownership before any action
+    if(body.action==='skip'){
+      check(typeof body.playbackId==='string'&&live.current?.playbackId===body.playbackId&&live.current.kind==='music',409,'The selected song is no longer playing.');
+      check(live.requestSkip(),409,'No song can be skipped.');return {accepted:true,message:'Skip requested for the current song.'};
+    }
+    if(body.action==='jingle'){
+      check(typeof body.id==='string'&&body.id.length>0&&body.id.length<=128,400,'Invalid jingle ID.');
+      check(!cp.fault&&cp.playlistId,409,'No available programme for a manual jingle.');
+      const a=db.getAsset(body.id);
+      check(a&&a.kind==='jingle'&&!a.archived&&!db.quarantinedAssets().some(q=>q.assetId===body.id),422,'Jingle is unavailable.');
+      check(cp.manualJingles.length<32,409,'Manual jingle queue is full.');
+      controller.requestJingle(body.id);return {accepted:true,message:'Jingle queued for an eligible playback boundary.'};
+    }
+    if(body.action==='mute'){
+      check(typeof body.muted==='boolean',400,'Invalid mute state.');check(body.muted||micAvailable(),409,'Microphone is unavailable.');presenter.setMuted(body.muted);return {accepted:true,message:body.muted?'Microphone muted.':'Microphone enabled during music.'};
+    }
+    if(body.action==='gain'){
+      check(Number.isFinite(body.gainDb)&&body.gainDb>=-24&&body.gainDb<=18,400,'Microphone gain must be between -24 and +18 dB.');check(micAvailable(),409,'Microphone is unavailable.');presenter.setMicGain(body.gainDb);return {accepted:true,message:'Microphone gain updated.'};
+    }
+    throw new ControlError(400,'Unknown presenter command.');
+  }
+  return {session,status,command};
+}
+// Private, per-playout-session HTTP bridge. Only local processes able to read
+// the station data directory receive the credential; never send it to browsers.
+export async function openPresenterControl(dataDir,actions){
+  const token=randomBytes(32).toString('hex');let active=true;
+  const server=createServer(async(req,res)=>{
+    const send=(status,body)=>{if(res.destroyed)return;res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','Connection':'close'});res.end(JSON.stringify(body));};
+    try{
+      const supplied=req.headers.authorization;
+      check(active&&req.headers.host==='127.0.0.1:'+server.address().port&&typeof supplied==='string'&&/^Bearer [a-f0-9]{64}$/.test(supplied)&&timingSafeEqual(Buffer.from(supplied.slice(7)),Buffer.from(token)),403,'Control access denied.');
+      if(req.method==='GET'&&req.url==='/status')return send(200,actions.status());
+      check(req.method==='POST'&&req.url==='/command',404,'Unknown control route.');
+      check(req.headers['content-type']==='application/json',415,'JSON required.');
+      const length=req.headers['content-length'];check(typeof length==='string'&&/^\d+$/.test(length)&&Number(length)>0&&Number(length)<=4096,413,'Invalid command size.');
+      const chunks=[];let total=0;for await(const b of req){total+=b.length;check(total<=4096,413,'Command too large.');chunks.push(b);}
+      check(total===Number(length),400,'Incomplete command.');let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{throw new ControlError(400,'Invalid JSON.');}
+      check(active,503,'Playout is stopping.');return send(200,actions.command(body));
+    }catch(e){send(e instanceof ControlError?e.status:503,{error:e instanceof ControlError?e.message:'Playout control unavailable.'});}
+  });
+  server.requestTimeout=5000;server.headersTimeout=5000;server.maxConnections=16;
+  const temp=descriptor(dataDir)+'.'+actions.session+'.tmp';
+  const close=async()=>{active=false;await new Promise(resolve=>{server.close(()=>resolve());server.closeAllConnections();});};
+  try{
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    await writeFile(temp,JSON.stringify({port:server.address().port,token,session:actions.session}),{flag:'wx',mode:0o600});await rename(temp,descriptor(dataDir));
+    return {close};
+  }catch(e){await close();throw e;}finally{await rm(temp,{force:true});}
+}
+export function presenterClient(dataDir,{timeoutMs=2000}={}){
+  async function call(body){
+    try{
+      const d=JSON.parse(await readFile(descriptor(dataDir),'utf8'));
+      check(Number.isInteger(d.port)&&d.port>0&&d.port<=65535&&typeof d.token==='string'&&/^[a-f0-9]{64}$/.test(d.token)&&typeof d.session==='string',503,'Playout control unavailable.');
+      if(body)check(body.session===d.session,409,'Playout session changed. Refresh before sending commands.');
+      const r=await fetch('http://127.0.0.1:'+d.port+(body?'/command':'/status'),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+d.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeoutMs),redirect:'error'});
+      const result=await r.json();if(!r.ok)throw new ControlError(r.status>=400&&r.status<500?r.status:503,result.error||'Playout control unavailable.');
+      if(!body)check(result.connected===true&&result.session===d.session,503,'Playout session unavailable.');return result;
+    }catch(e){if(e instanceof ControlError)throw e;throw new ControlError(503,body?'Command acknowledgement unavailable. Refresh before retrying.':'Playout control unavailable.');}
+  }
+  return {async status(){try{return await call();}catch{return offline();}},command:body=>call(body)};
+}

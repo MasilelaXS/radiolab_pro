@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { workspaceRoute } from './workspace.mjs';
 import { createMediaRoutes } from './media.mjs';
+import { presenterClient } from './presenter-control.mjs';
 const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -11,6 +12,7 @@ const routes = new Map([
   ['/schedule.mjs', ['schedule.mjs', 'text/javascript; charset=utf-8']],
   ['/jingles.mjs', ['jingles.mjs', 'text/javascript; charset=utf-8']],
   ['/campaigns.mjs', ['campaigns.mjs', 'text/javascript; charset=utf-8']],
+  ['/presenter.mjs', ['presenter.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
@@ -24,7 +26,7 @@ export async function createHost(config, station) {
   for (const [url, [file, type]] of routes) {
     assets.set(url, { type, body: await readFile(new URL(`../web/${file}`, import.meta.url)) });
   }
-  const mediaRoute=createMediaRoutes(station,{timezone:config.timezone});
+  const mediaRoute=createMediaRoutes(station,{timezone:config.timezone,presenter:config.dataDir?presenterClient(config.dataDir):null});
   return createServer(async (req, res) => {
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
