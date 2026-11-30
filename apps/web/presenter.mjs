@@ -56,8 +56,8 @@ function studioPanel(data,execute){
   if(s?.transition){const p=el('progress',undefined,'crossfade-progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');mix.append(el('p','Crossfading · '+(s.transition.frames/rate).toFixed(1)+' seconds'),p);}
   const g=s?.masterGainDb??0,f=s?.musicFade??4;
   const gain=el('input');gain.type='range';gain.min='-30';gain.max='0';gain.step='1';gain.value=g;gain.disabled=!s;gain.setAttribute('aria-label','Master volume in decibels');
-  const gainLabel=el('strong',g+' dB');gain.addEventListener('input',()=>{gainLabel.textContent=gain.value+' dB';});gain.addEventListener('change',()=>{gain.blur();void execute('master-gain',{gainDb:Number(gain.value)});});
-  const fade=el('select');fade.setAttribute('aria-label','Music crossfade duration');for(let i=0;i<=5;i++){const o=el('option',i===0?'Off':i+' sec');o.value=i;fade.append(o);}fade.value=String(f);fade.disabled=!s;fade.addEventListener('change',()=>{fade.blur();void execute('crossfade',{seconds:Number(fade.value)});});
+  const gainLabel=el('strong',g+' dB');gain.addEventListener('input',()=>{gainLabel.textContent=gain.value+' dB';});gain.addEventListener('change',()=>{void execute('master-gain',{gainDb:Number(gain.value)});});
+  const fade=el('select');fade.setAttribute('aria-label','Music crossfade duration');for(let i=0;i<=5;i++){const o=el('option',i===0?'Off':i+' sec');o.value=i;fade.append(o);}fade.value=String(f);fade.disabled=!s;fade.addEventListener('change',()=>{void execute('crossfade',{seconds:Number(fade.value)});});
   const gainRow=el('label',undefined,'mixer-control'),fadeRow=el('label',undefined,'mixer-control');gainRow.append(icon('volume-2'),el('span','Master'),gain,gainLabel);fadeRow.append(icon('shuffle'),el('span','Crossfade'),fade);
   const controls=el('div',undefined,'mixer-controls');controls.append(gainRow,fadeRow);mix.append(controls,el('small','Live adjustments apply to this session. Save the default fade in Audio settings.','muted'));left.append(mix);root.append(left);
   const queue=el('section',undefined,'panel studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head');qhead.append(el('h2',p?.id??'Active playlist'),el('span',p?p.total+' songs':'0 songs','playlist-count'));queue.append(qhead);
@@ -116,11 +116,10 @@ function startLiveUpdates(view,instance,reload){
   const root=instance.root;
   const active=()=>!stopped&&root.isConnected&&instances.get(view)===instance;
   const read=async path=>{const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(1500)});if(r.status===401){location.replace('/login');throw Error('Session expired');}if(!r.ok)throw Error('Studio request failed');return r.json();};
-  const editing=()=>root.contains(document.activeElement)&&document.activeElement?.matches('input[type=range],select');
   const metadata=async()=>{
-    if(!active()||metadataInFlight||root.dataset.presenterBusy||editing()||document.querySelector('dialog[open]'))return;
+    if(!active()||metadataInFlight||root.dataset.presenterBusy||document.querySelector('dialog[open]'))return;
     metadataInFlight=true;lastMetadata=performance.now();
-    try{const d=await read('/api/v1/presenter');if(active()&&!root.dataset.presenterBusy&&!editing()&&!document.querySelector('dialog[open]'))renderPresenter(view,d,reload);}
+    try{const d=await read('/api/v1/presenter');if(active()&&!root.dataset.presenterBusy&&!document.querySelector('dialog[open]'))renderPresenter(view,d,reload);}
     catch{}finally{metadataInFlight=false;}
   };
   async function tick(){
