@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { readConfig } from './config.mjs';
 import { openStation } from './station.mjs';
+import { readAudioSettings, effectiveAudioSettings, resolveOutput } from './audio-settings.mjs';
 import { openPresenterControl, presenterActions } from './presenter-control.mjs';
 import { LivePlayout, writableSink, PresenterMixer, startMicrophone, listMicrophones, openEmergency, superviseOutput, listOutputDevices, outputDeviceId, openOutputDevice } from '../../packages/audio-engine/src/index.mjs';
 
@@ -11,24 +12,26 @@ const stop=new AbortController();
 const abort=()=>stop.abort();
 process.once('SIGINT',abort);process.once('SIGTERM',abort);
 try {
-  const {values:args}=parseArgs({options:{help:{type:'boolean'},listen:{type:'boolean'},pcm:{type:'boolean'},recover:{type:'boolean'},devices:{type:'boolean'},'output-devices':{type:'boolean'},'output-device':{type:'string'},python:{type:'string'},emergency:{type:'string'},'output-retries':{type:'string'},mic:{type:'string'},'mic-on':{type:'boolean'},'mic-gain':{type:'string'},'duck-db':{type:'string'}}});
-  if(args.help)console.error('Usage: node apps/server/playout-main.mjs [--listen | --pcm] [--recover] [--output-device ID] [--python EXE] [--emergency FILE] [--output-retries=N] [--mic DEVICE] [--mic-on] [--mic-gain=DB] [--duck-db=DB] | --devices | --output-devices');
+  const {values:args}=parseArgs({options:{help:{type:'boolean'},listen:{type:'boolean'},pcm:{type:'boolean'},recover:{type:'boolean'},devices:{type:'boolean'},'output-devices':{type:'boolean'},'output-device':{type:'string'},python:{type:'string'},emergency:{type:'string'},'output-retries':{type:'string'},mic:{type:'string'},'mic-on':{type:'boolean'},'mic-off':{type:'boolean'},'system-output':{type:'boolean'},'ignore-audio-settings':{type:'boolean'},'mic-gain':{type:'string'},'duck-db':{type:'string'}}});
+  if(args.help)console.error('Usage: node apps/server/playout-main.mjs [--listen | --pcm] [--recover] [--output-device ID] [--python EXE] [--emergency FILE] [--output-retries=N] [--mic DEVICE | --mic-off] [--mic-on] [--system-output] [--ignore-audio-settings] [--mic-gain=DB] [--duck-db=DB] | --devices | --output-devices');
   else if(args['output-devices'])console.log(JSON.stringify(await listOutputDevices({python:args.python}),null,2));
   else if(args.devices)console.log(JSON.stringify(await listMicrophones(),null,2));
   else {
-    if(args.listen&&args.pcm||args['mic-on']&&!args.mic||args.pcm&&(args['output-retries']!==undefined||args['output-device']!==undefined))throw Error('Invalid playout arguments');
-    const number=(value,fallback)=>{if(value===undefined)return fallback;if(!value.trim())throw Error('Invalid audio setting');return Number(value);};
-    const presenter=new PresenterMixer({micGainDb:number(args['mic-gain'],0),duckDb:number(args['duck-db'],-15)});
+    if(args.listen&&args.pcm||args.pcm&&(args['output-retries']!==undefined||args['output-device']!==undefined))throw Error('Invalid playout arguments');
+    const config=readConfig();
+    const saved=args.pcm||args['ignore-audio-settings']?null:(await readAudioSettings(config.dataDir)).settings;
+    const settings=effectiveAudioSettings(saved,args);
+    const presenter=new PresenterMixer({micGainDb:settings.micGainDb,duckDb:settings.duckDb});
     execFileSync('ffmpeg',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
-    const deviceId=args['output-device']===undefined?null:outputDeviceId(args['output-device']);
+    const deviceId=args['output-device']===undefined?settings.output?.id??null:outputDeviceId(args['output-device']);
     const deviceOptions={python:args.python};
-    const device=deviceId===null?null:(await listOutputDevices(deviceOptions)).find(d=>d.id===deviceId);
+    const device=deviceId===null?null:settings.output?resolveOutput(settings.output,await listOutputDevices(deviceOptions)):(await listOutputDevices(deviceOptions)).find(d=>d.id===deviceId);
     if(deviceId!==null&&!device)throw Error('Selected stereo output device not found');
     if(!args.pcm&&!device)execFileSync('ffplay',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
     if(args.emergency)emergency=await openEmergency(resolve(args.emergency),{signal:stop.signal});
-    const config=readConfig();station=await openStation(config);
-    if(args.mic){
-      capture=startMicrophone(presenter.microphone,args.mic,{onError:error=>console.error('Microphone muted: '+error.message)});
+    station=await openStation(config);
+    if(settings.microphone){
+      capture=startMicrophone(presenter.microphone,settings.microphone,{onError:error=>console.error('Microphone muted: '+error.message)});
       if(args['mic-on'])presenter.setMuted(false);
     }
     let input='';
@@ -76,7 +79,7 @@ try {
             sink?.close();
           }
         }
-      },{signal:stop.signal,maxRetries:args.pcm?0:number(args['output-retries'],3),onRetry:event=>{presenter.setMuted(true);console.error(JSON.stringify({type:'output-retry',...event}));}});
+      },{signal:stop.signal,maxRetries:args.pcm?0:settings.outputRetries,onRetry:event=>{presenter.setMuted(true);console.error(JSON.stringify({type:'output-retry',...event}));}});
     } finally {process.stdin.off('data',key);process.stdin.pause();}
   }
 } catch(error){console.error(error instanceof Error?error.message:String(error));process.exitCode=1;}
