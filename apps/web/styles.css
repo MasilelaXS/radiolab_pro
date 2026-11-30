@@ -93,7 +93,7 @@ body[data-page=presenter] .studio-root{flex:1}
 .studio-workspace .playlist-heading{display:block;min-width:0}
 .studio-workspace .studio-playlist .studio-section-head h2{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .studio-workspace .playlist-count{display:block;margin-top:3px;font-size:10px}
-.queue-heading{display:grid;grid-template-columns:62px minmax(0,1fr) 42px;gap:5px;flex:none;border-bottom:1px solid var(--border);padding:9px 5px;color:var(--muted);font-size:9px;letter-spacing:.04em;font-weight:700}
+.queue-heading{display:grid;grid-template-columns:24px minmax(0,1fr) 42px;gap:9px;flex:none;border-bottom:1px solid var(--border);padding:9px 5px;color:var(--muted);font-size:9px;letter-spacing:.04em;font-weight:700}
 .queue-heading span:last-child{text-align:right}
 .studio-workspace .studio-queue{padding-top:7px}
 .studio-workspace .studio-queue li{min-height:42px;border-radius:7px;margin-bottom:2px}
