@@ -6,7 +6,7 @@ export async function write(action,body,query=''){
   if(auth.status===401){location.replace('/login');throw Error('Session expired.');}
   if(!auth.ok)throw Error('Operator session unavailable.');
   const {token}=await auth.json(),upload=body instanceof File;
-  const response=await fetch('/api/v1/media/'+action+query,{method:'POST',headers:{'Content-Type':upload?'application/octet-stream':'application/json','X-RadioLab-Token':token},body:upload?body:JSON.stringify(body),signal:AbortSignal.timeout(300000)});
+  const response=await fetch('/api/v1/media/'+action+query,{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',headers:{'Content-Type':upload?'application/octet-stream':'application/json','X-RadioLab-Token':token},body:upload?body:JSON.stringify(body),signal:AbortSignal.timeout(300000)});
   if(response.status===401){location.replace('/login');throw Error('Session expired.');}
   let result;try{result=await response.json();}catch{throw Error('Server returned an invalid response (HTTP '+response.status+').');}
   if(!response.ok)throw Error((result.error||'Media operation failed.')+' (HTTP '+response.status+')');return result;

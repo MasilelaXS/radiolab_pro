@@ -95,3 +95,6 @@ Four new tests passed locally on Node 22.16.0 (actual temporary files, simulated
 
 ## First-use correction
 Playlist creation now includes direct imports for songs, the mandatory introduction and special jingles. Successfully imported available media is automatically selected; duplicate imports can be selected without making another managed copy. Quarantined imports are not auto-selected. The Jingles page and policy editor have dedicated imports. Dialog headings and actions stay visible while the body scrolls. The media API returns quarantine state and logs unexpected import failures locally; common runtime, disk and permissions failures have specific messages. No engine policy or database schema is changed. These changes address the observed first-use workflow, not a confirmed diagnosis of every reported upload failure.
+
+### Browser write compatibility correction
+Use same-origin referrer policy and explicitly same-origin browser POST requests. Keep exact Origin, operator token, authentication and Host checks intact. The previous HTTP smoke test supplied Origin manually, so it could not detect policy-related browser failures. Actual Windows browser end-to-end validation is still required.

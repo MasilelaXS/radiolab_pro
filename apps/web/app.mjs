@@ -46,7 +46,7 @@ async function configureSession(){
     document.querySelector('.sidebar-foot').replaceChildren(node('span','Authenticated workspace'),node('small','HTTPS remote access enabled'));
     const logout=node('button','Sign out');logout.type='button';logout.addEventListener('click',async()=>{
       logout.disabled=true;
-      try{const r=await fetch('/api/v1/auth/logout',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Sign out failed.');location.replace('/login');}catch(e){error.textContent=e.message;error.hidden=false;logout.disabled=false;}
+      try{const r=await fetch('/api/v1/auth/logout',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Sign out failed.');location.replace('/login');}catch(e){error.textContent=e.message;error.hidden=false;logout.disabled=false;}
     });document.querySelector('.sidebar-foot').append(logout);
   }catch{}
 }
