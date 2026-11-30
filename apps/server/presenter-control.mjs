@@ -10,17 +10,21 @@ export class ControlError extends Error {
 const check=(ok,status,message)=>{if(!ok)throw new ControlError(status,message);};
 const descriptor=dir=>join(dir,'presenter-control.json');
 const offline=()=>({connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false});
-export function presenterActions({live,controller,station,presenter,capture,session=randomUUID()}){
+export function presenterActions({live,controller,station,presenter,capture,session=randomUUID(),launchId=null,requestStop=null}){
   const db=station.db;
   const micAvailable=()=>!!capture&&!capture.failed;
   const asset=id=>{const a=db.getAsset(id);return {title:a?.title??'Unavailable media',artist:a?.artist??''};};
   function status(){
     const cp=controller.status(),item=live.current;
-    return {connected:true,session,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+    return {connected:true,session,launchId,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
     check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');
     const cp=controller.status(); // verifies durable ownership before any action
+    if(body.action==='stop'){
+      check(typeof requestStop==='function',409,'This playout session cannot be stopped remotely.');
+      requestStop();return {accepted:true,message:'Graceful stop requested.'};
+    }
     if(body.action==='skip'){
       check(typeof body.playbackId==='string'&&live.current?.playbackId===body.playbackId&&live.current.kind==='music',409,'The selected song is no longer playing.');
       check(live.requestSkip(),409,'No song can be skipped.');return {accepted:true,message:'Skip requested for the current song.'};

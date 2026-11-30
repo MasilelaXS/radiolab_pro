@@ -10,6 +10,8 @@ import { LivePlayout, writableSink, PresenterMixer, startMicrophone, listMicroph
 let station,capture,emergency,live;
 const stop=new AbortController();
 const abort=()=>stop.abort();
+const ipcStop=message=>{if(message?.type==='radio-stop')abort();};
+if(process.send)process.on('message',ipcStop);
 process.once('SIGINT',abort);process.once('SIGTERM',abort);
 try {
   const {values:args}=parseArgs({options:{help:{type:'boolean'},listen:{type:'boolean'},pcm:{type:'boolean'},recover:{type:'boolean'},devices:{type:'boolean'},'output-devices':{type:'boolean'},'output-device':{type:'string'},python:{type:'string'},emergency:{type:'string'},'output-retries':{type:'string'},mic:{type:'string'},'mic-on':{type:'boolean'},'mic-off':{type:'boolean'},'system-output':{type:'boolean'},'ignore-audio-settings':{type:'boolean'},'mic-gain':{type:'string'},'duck-db':{type:'string'}}});
@@ -29,6 +31,7 @@ try {
     if(deviceId!==null&&!device)throw Error('Selected stereo output device not found');
     if(!args.pcm&&!device)execFileSync('ffplay',['-version'],{stdio:'ignore',windowsHide:true,timeout:10000});
     if(args.emergency)emergency=await openEmergency(resolve(args.emergency),{signal:stop.signal});
+    stop.signal.throwIfAborted();
     station=await openStation(config);
     if(settings.microphone){
       capture=startMicrophone(presenter.microphone,settings.microphone,{onError:error=>console.error('Microphone muted: '+error.message)});
@@ -66,7 +69,7 @@ try {
           sink=writableSink(output);
           const guardedSink={async write(buffer){if(playerFailure||selected?.failure)throw playerFailure??selected.failure;await sink.write(buffer);if(playerFailure||selected?.failure)throw playerFailure??selected.failure;}};
           live=new LivePlayout({controller,library:station.library,sink:guardedSink,presenter,emergency,onEvent:event=>console.error(JSON.stringify(event))});
-          try{control=await openPresenterControl(config.dataDir,presenterActions({live,controller,station,presenter,capture}));}catch{console.error('Presenter control unavailable; playout continues.');}
+          try{control=await openPresenterControl(config.dataDir,presenterActions({live,controller,station,presenter,capture,launchId:process.env.RADIOLAB_LAUNCH_ID??null,requestStop:abort}));}catch{console.error('Presenter control unavailable; playout continues.');}
           // LivePlayout owns release once run begins. A release failure is fatal.
           controller=undefined;
           await live.run({signal:stop.signal});
@@ -88,5 +91,6 @@ finally{
   await capture?.close();
   await emergency?.close();
   station?.close();
-  process.off('SIGINT',abort);process.off('SIGTERM',abort);
+  process.off('SIGINT',abort);process.off('SIGTERM',abort);process.off('message',ipcStop);
+  if(process.connected)process.disconnect();
 }

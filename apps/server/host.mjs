@@ -4,6 +4,7 @@ import { workspaceRoute } from './workspace.mjs';
 import { createMediaRoutes } from './media.mjs';
 import { presenterClient } from './presenter-control.mjs';
 import { audioSettingsService } from './audio-settings.mjs';
+import { createLifecycle } from './lifecycle.mjs';
 import { listOutputDevices } from '../../packages/audio-engine/src/output-device.mjs';
 import { listMicrophones } from '../../packages/audio-engine/src/microphone.mjs';
 const routes = new Map([
@@ -17,6 +18,7 @@ const routes = new Map([
   ['/campaigns.mjs', ['campaigns.mjs', 'text/javascript; charset=utf-8']],
   ['/presenter.mjs', ['presenter.mjs', 'text/javascript; charset=utf-8']],
   ['/audio-settings.mjs', ['audio-settings.mjs', 'text/javascript; charset=utf-8']],
+  ['/lifecycle.mjs', ['lifecycle.mjs', 'text/javascript; charset=utf-8']],
 ]);
 const headers = {
   'Cache-Control': 'no-store',
@@ -30,8 +32,10 @@ export async function createHost(config, station) {
   for (const [url, [file, type]] of routes) {
     assets.set(url, { type, body: await readFile(new URL(`../web/${file}`, import.meta.url)) });
   }
-  const mediaRoute=createMediaRoutes(station,{timezone:config.timezone,presenter:config.dataDir?presenterClient(config.dataDir):null,audioSettings:config.dataDir?audioSettingsService(config.dataDir,{outputs:listOutputDevices,microphones:listMicrophones}):null});
-  return createServer(async (req, res) => {
+  const presenter=config.dataDir?presenterClient(config.dataDir):null;
+  const lifecycle=station&&presenter?createLifecycle(config,station,presenter):null;
+  const mediaRoute=createMediaRoutes(station,{timezone:config.timezone,presenter,lifecycle,audioSettings:config.dataDir?audioSettingsService(config.dataDir,{outputs:listOutputDevices,microphones:listMicrophones}):null});
+  const server=createServer(async (req, res) => {
     const send = (status, type, body, extra = {}) => {
       res.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...extra });
       res.end(req.method === 'HEAD' ? undefined : body);
@@ -59,4 +63,6 @@ export async function createHost(config, station) {
     if (!asset) return send(404, 'text/plain', 'Not found');
     return send(200, asset.type, asset.body);
   });
+  server.shutdownPlayout=()=>lifecycle?.shutdown();
+  return server;
 }

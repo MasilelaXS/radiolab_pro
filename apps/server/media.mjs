@@ -8,13 +8,14 @@ import { jingleView, saveJingles } from './jingles.mjs';
 import { campaignView, mutateCampaign } from './campaigns.mjs';
 import { ControlError } from './presenter-control.mjs';
 import { AudioSettingsError } from './audio-settings.mjs';
+import { LifecycleError } from './lifecycle.mjs';
 
 const uploadLimit=128*1024*1024, jsonLimit=16384;
 const extensions=new Set(['.mp3','.wav','.flac','.ogg','.opus','.aac','.m4a']);
 const playlistActions=new Set(['playlist-save','playlist-delete','playlist-cancel']);
 const scheduleActions=new Set(['schedule-save','schedule-delete']);
 const campaignActions=new Set(['campaign-save','campaign-delete','campaign-limit']);
-const actions=new Set(['import','edit','archive','restore','repair',...playlistActions,...scheduleActions,'jingle-save',...campaignActions,'presenter-command','audio-settings-save']);
+const actions=new Set(['import','edit','archive','restore','repair',...playlistActions,...scheduleActions,'jingle-save',...campaignActions,'presenter-command','audio-settings-save','station-start','station-stop']);
 const assetView=a=>({id:a.id,kind:a.kind,title:a.title,artist:a.artist,durationSeconds:a.durationSeconds,archived:!!a.archived});
 class RequestError extends Error {constructor(status,message){super(message);this.status=status;}}
 function check(ok,status,message){if(!ok)throw new RequestError(status,message);}
@@ -32,7 +33,7 @@ async function repair(station,id){
 }
 // One in-process write at a time; SQLite still protects cross-process references.
 // The random token is only readable from the same-origin loopback workspace.
-export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/Johannesburg',presenter=null,audioSettings=null}={}){
+export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/Johannesburg',presenter=null,audioSettings=null,lifecycle=null}={}){
   const token=randomBytes(32).toString('hex');let busy=false;
   return async function route(req,url,origin){
     if(!station)return null;
@@ -56,6 +57,10 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
       if(!audioSettings)return {status:503,body:{error:'Audio settings unavailable.'}};
       try{return {status:200,body:await (url.pathname==='/api/v1/audio-settings'?audioSettings.read():audioSettings.discover())};}catch(e){return {status:e instanceof AudioSettingsError?e.status:503,body:{error:e instanceof AudioSettingsError?e.message:'Audio settings unavailable.'}};}
     }
+    if(url.pathname==='/api/v1/lifecycle'&&['GET','HEAD'].includes(req.method)){
+      try{check(lifecycle,503,'Station lifecycle unavailable.');return {status:200,body:await lifecycle.status()};}
+      catch{return {status:503,body:{error:'Station lifecycle unavailable.'}};}
+    }
     const action=url.pathname.startsWith('/api/v1/media/')?url.pathname.slice('/api/v1/media/'.length):'';
     if(!actions.has(action)||req.method!=='POST')return null;
     try{
@@ -66,6 +71,10 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
       if(action==='presenter-command'){
         check(presenter,503,'Playout control unavailable.');
         return {status:200,body:await presenter.command(await jsonBody(req,4096))};
+      }
+      if(action==='station-start'||action==='station-stop'){
+        check(lifecycle,503,'Station lifecycle unavailable.');const body=await jsonBody(req,4096);
+        return {status:202,body:await (action==='station-start'?lifecycle.start():lifecycle.stop(body))};
       }
       check(!busy,409,'Another operator operation is in progress');busy=true;
       try{
@@ -99,7 +108,7 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
         return {status:200,body:{asset:assetView(asset)}};
       }finally{busy=false;}
     }catch(error){
-      if(error instanceof RequestError||error instanceof PlaylistError||error instanceof ControlError||error instanceof AudioSettingsError)return {status:error.status,body:{error:error.message}};
+      if(error instanceof RequestError||error instanceof PlaylistError||error instanceof ControlError||error instanceof AudioSettingsError||error instanceof LifecycleError)return {status:error.status,body:{error:error.message}};
       if(knownErrors.has(error.message))return {status:409,body:{error:knownErrors.get(error.message)}};
       return {status:action==='import'||action==='repair'?422:503,body:{error:action==='import'?'Audio import failed. Check format, file integrity and available storage.':action==='repair'?'Repair validation failed. Check the original managed audio.':'Media operation failed.'}};
     }

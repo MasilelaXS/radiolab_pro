@@ -17,7 +17,7 @@ try {
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
       if(stopping)return;stopping=true;
-      server.close(error => { if (error) process.exitCode = 1; station?.close();station=undefined; });
+      server.close(async error => { if (error) process.exitCode = 1; try{await server.shutdownPlayout();}catch{process.exitCode=1;console.error('Graceful playout shutdown incomplete.');}finally{station?.close();station=undefined;} });
       server.closeIdleConnections();
     });
   }
