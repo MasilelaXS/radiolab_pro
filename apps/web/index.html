@@ -12,31 +12,30 @@
   <aside class="sidebar">
     <a class="brand" href="/#presenter"><span class="mark" data-icon="radio" aria-hidden="true"></span><span>RadioLab <b>Pro</b><small>RADIO STUDIO</small></span></a>
     <nav aria-label="Station navigation">
-      <p class="nav-label">Workspace</p>
-      <a href="#presenter" data-page="presenter">Playout Studio</a>
-      <a href="#overview" data-page="overview">Overview</a>
-      <a href="#station" data-page="station">Station controls</a>
-      <p class="nav-label">Library &amp; programming</p>
+      <a href="#presenter" data-page="presenter">Studio</a>
       <a href="#library" data-page="library">Media library</a>
       <a href="#playlists" data-page="playlists">Playlists</a>
-      <a href="#schedule" data-page="schedule">Programme schedule</a>
+      <a href="#schedule" data-page="schedule">Schedule</a>
       <a href="#jingles" data-page="jingles">Jingles</a>
       <a href="#campaigns" data-page="campaigns">Advertisements</a>
-      <p class="nav-label">Settings &amp; activity</p>
-      <a href="#audio" data-page="audio">Audio settings</a>
-      <a href="#programming" data-page="programming">Programming</a>
-      <a href="#history" data-page="history">Playback history</a>
+      <details class="nav-more"><summary>Settings &amp; reports</summary>
+        <a href="#audio" data-page="audio">Audio settings</a>
+        <a href="#overview" data-page="overview">Overview</a>
+        <a href="#station" data-page="station">Station diagnostics</a>
+        <a href="#programming" data-page="programming">Programming report</a>
+        <a href="#history" data-page="history">Playback history</a>
+      </details>
     </nav>
     <div class="sidebar-foot"><span class="dot"></span> Local workspace<small>Remote access not enabled</small></div>
   </aside>
   <main>
-    <header class="topbar"><span class="muted">Broadcast workspace</span><span id="connection" role="status" aria-live="polite">Connecting…</span></header>
+    <header class="topbar"><span class="muted">RadioLab Pro</span><span id="connection" role="status" aria-live="polite">Connecting…</span></header>
     <div class="content">
-      <div class="page-head"><div><p class="eyebrow">RADIO STUDIO</p><h1 id="page-title">Playout Studio</h1><p id="page-description" class="muted">Your music, playlists and live audio.</p></div><button id="refresh" type="button" class="secondary">Refresh</button></div>
+      <div class="page-head"><div><h1 id="page-title">Playout Studio</h1><p id="page-description" class="muted"></p></div><button id="refresh" type="button" class="secondary">Refresh</button></div>
       <div id="error" role="alert" hidden></div>
       <section id="view" aria-labelledby="page-title" aria-busy="true"><p class="muted">Loading station data…</p></section>
     </div>
-    <footer>Local playout records are not proof of remote audience delivery.</footer>
+    
   </main>
 </body>
 </html>
