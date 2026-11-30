@@ -116,6 +116,10 @@ export class RadioDatabase {
   }
   findAsset(kind, sha256) { return plain(this.#db.prepare('SELECT * FROM assets WHERE kind=? AND sha256=?').get(kind,sha256)); }
   getAsset(id) { return plain(this.#db.prepare('SELECT * FROM assets WHERE id=?').get(id)); }
+  getAssetsByIds(ids) {
+    if(!Array.isArray(ids)||ids.length>10000||ids.some(id=>typeof id!=='string'))throw Error('Invalid asset IDs');
+    return this.#db.prepare('SELECT * FROM assets WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids)).map(plain);
+  }
   listAssets({ kind = null, search = '', limit = 100, offset = 0, includeArchived = false } = {}) {
     if (typeof includeArchived !== 'boolean' || kind !== null && !kinds.includes(kind) || typeof search !== 'string' || !Number.isSafeInteger(limit) || limit<1 || limit>500 || !Number.isSafeInteger(offset) || offset<0) throw Error('Invalid library query');
     return this.#db.prepare('SELECT * FROM assets WHERE (?=1 OR archived=0) AND (? IS NULL OR kind=?) AND (instr(lower(title),lower(?))>0 OR instr(lower(artist),lower(?))>0 OR ?=\'\') ORDER BY title COLLATE NOCASE,id LIMIT ? OFFSET ?').all(Number(includeArchived),kind,kind,search,search,search,limit,offset).map(plain);

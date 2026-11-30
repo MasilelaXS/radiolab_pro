@@ -88,10 +88,10 @@ function studioPanel(data,execute,transport,extras,previousOpen){
     else if(a.role==='next'){row.className='track-next';number.replaceChildren(icon('skip-forward'));}
     else if(a.role==='played')row.className='track-played';
     else if(a.role==='pending'||a.role==='unavailable')row.className='track-pending';
-    meta.append(el('strong',a.title),el('small',a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Played this rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
+    meta.append(el('strong',a.title),el('small',a.removed?'Finishing · removed from saved playlist':a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Earlier in rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
   }queue.append(list);}
   else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p',p?'Waiting for next rotation':'Start the station to see the play queue'));queue.append(empty);}
-  queue.append(el('small','All playlist tracks · upcoming tracks first; played tracks retained below.','queue-note'));
+  queue.append(el('small','All songs retained · upcoming tracks first; earlier tracks below.','queue-note'));
   const workspace=el('div',undefined,'studio-columns');workspace.append(stage,queue);root.append(workspace);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.

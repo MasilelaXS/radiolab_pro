@@ -55,7 +55,8 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     const activePlaylist=saved?.config.playlists.find(p=>p.id===playlistId),playlist=desired?.playlists.find(p=>p.id===playlistId);
     const unavailable=new Set((db.quarantinedAssets?.()??[]).map(a=>a.assetId));
     const rows=fullPlaylistRows({playlist,activePlaylist,rotation:cp.rotation,studio,unavailable,pending:!!pending});
-    const playQueue=rows.map(row=>{const a=db.getAsset(row.id);return {...row,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});
+    const batch=db.getAssetsByIds?new Map(db.getAssetsByIds([...new Set(rows.map(row=>row.id))]).map(a=>[a.id,a])):null;
+    const playQueue=rows.map(row=>{const a=batch?batch.get(row.id):db.getAsset(row.id);return {...row,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});
     return {connected:true,session,launchId,studio,playQueue,queueCycle:cp.rotation?.cycle??0,queueTruncated:false,configurationPending:!!pending,configurationRevision:saved?.revision??0,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
