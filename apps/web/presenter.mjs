@@ -32,6 +32,7 @@ function paintWave(canvas,peaks,progress=0,style='blue'){
 function deck(label,d,rate,style){
   const p=el('section',undefined,'panel studio-deck'),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
   p.append(el('div',label+' · '+(d?.state??'empty'),'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind,d?.playlistId].filter(Boolean).join(' · ')||'Waiting for audio','muted'),wave(d?.waveform,total?Math.min(1,seconds/total):0,style));
+  if(d?.trimmedFrames)p.append(el('p','Edge silence removed: '+(d.trimmedFrames/rate).toFixed(1)+' s','muted'));
   const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));p.append(time);
   return p;
 }

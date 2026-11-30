@@ -3,6 +3,9 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prepareAudio } from './decode.mjs';
 import { inspectSilence, SAMPLE_RATE, FRAME_BYTES } from './pcm.mjs';
+import { musicTrimRange } from './silence-trim.mjs';
+const trimmedDuration=p=>p?.trimmedFrames?p.frames/SAMPLE_RATE:undefined;
+const playableEnd=(item,p)=>Date.parse(item.startedAt)+(trimmedDuration(p)??Math.max(item.durationSeconds,p.frames/SAMPLE_RATE))*1000;
 import { measurePcm,applyMasterGain,transitionWindow,transitionProgress,skipGain } from './studio-metrics.mjs';
 
 const BLOCK=960; // 20 ms
@@ -75,7 +78,7 @@ export class LivePlayout {
   setMasterGain(db){if(!Number.isFinite(db)||db< -30||db>0)throw Error('Invalid master gain');this.#masterGain=db;}
   setMusicFade(seconds){if(!Number.isFinite(seconds)||seconds<0||seconds>5)throw Error('Invalid crossfade duration');this.musicFade=seconds;}
   studioStatus({compact=false}={}){
-    const project=(item,prepared,position,state)=>item?{assetId:item.assetId,playbackId:item.playbackId??null,playlistId:item.playlistId,kind:item.kind,frames:prepared?.frames??null,position,...(compact?{}:{waveform:prepared?.analysis?.waveform??[],leadingFrames:prepared?.analysis?.leadingFrames??null,trailingFrames:prepared?.analysis?.trailingFrames??null}),state}:null;
+    const project=(item,prepared,position,state)=>item?{assetId:item.assetId,playbackId:item.playbackId??null,playlistId:item.playlistId,kind:item.kind,frames:prepared?.frames??null,position,trimmedFrames:prepared?.trimmedFrames??0,...(compact?{}:{waveform:prepared?.analysis?.waveform??[],leadingFrames:prepared?.analysis?.leadingFrames??null,trailingFrames:prepared?.analysis?.trailingFrames??null}),state}:null;
     const deck=d=>d?project(d.item,d.prepared,d.position,d.state):null;
     const next=this.#next;
     return {phase:this.#phase,sampleRate:SAMPLE_RATE,current:deck(this.#deck),outgoing:deck(this.#tail),next:next?project(next.candidate.item,next.result,0,next.error?'failed':next.settled?'ready':'preparing'):null,transition:this.#transition?{...this.#transition}:null,meter:this.#meter?{...this.#meter}:null,musicFade:this.musicFade,masterGainDb:this.#masterGain};
@@ -97,9 +100,16 @@ export class LivePlayout {
     const job={candidate,settled:false,result:null,error:null};
     job.done=Promise.resolve().then(()=>this.decoder(this.library.pathFor(candidate.item.assetId),candidate.item.kind,{...this.decoderOptions,signal:local.signal})).then(async item=>{
       job.result=item;
-      item.analysis=await inspectSilence(item,{waveformBins:128,signal:local.signal});
+      item.analysis=await inspectSilence(item,{thresholdDb:candidate.item.kind==='music'?-55:-50,waveformBins:128,signal:local.signal});
       if(item.analysis.silent)throw Error('Prepared audio is silent');
       if(Math.abs(item.frames/SAMPLE_RATE-candidate.item.durationSeconds)>0.05)throw Error('Decoded duration differs from catalogue; reimport media');
+      const range=musicTrimRange(candidate.item.kind,item.frames,item.analysis);
+      if(range.trimmedFrames){
+        const sourceFrames=item.frames;
+        // Analyse the actual playable section so the deck waveform and time match output.
+        item.analysis=await inspectSilence(item,{thresholdDb:-55,waveformBins:128,signal:local.signal,startFrame:range.startFrame,frameCount:range.frames});
+        Object.assign(item,range,{sourceFrames});
+      }else Object.assign(item,range,{sourceFrames:item.frames});
     }).catch(error=>{job.error=error;}).finally(()=>{job.settled=true;signal.removeEventListener('abort',cancel);});
     job.dispose=async()=>{local.abort();await job.done;await job.result?.dispose();job.result=null;};
     return job;
@@ -143,23 +153,24 @@ export class LivePlayout {
           this.#current=active;this.#skip=false;position=0;this.#next=null;this.#deck={item:active,prepared,position:0,state:'playing'};this.#phase='playing';this.onEvent({type:'start',item:active});
         }
         if(handled+1<maxItems&&!stop.signal.aborted&&!this.#skip){
-          const projectedEnd=new Date(Math.max(Date.parse(active.startedAt)+active.durationSeconds*1000,Date.parse(active.startedAt)+prepared.frames/SAMPLE_RATE*1000));
-          const following=this.controller.previewFollowing(active.playbackId,projectedEnd);
+          const projectedEnd=new Date(playableEnd(active,prepared));
+          const following=this.controller.previewFollowing(active.playbackId,projectedEnd,trimmedDuration(prepared));
           if(following)prefetch=this.#prepare(following,stop.signal);this.#next=prefetch??null;
         }
         const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0;
         const outgoing=active;
-        let overlap=active.kind==='music'&&prefetch?.candidate.item.kind==='music'&&prefetch.candidate.item.assetId!==active.assetId&&!active.finalSong
+        let overlap=active.kind==='music'&&prefetch?.candidate.item.kind==='music'&&prefetch.candidate.item.assetId!==active.assetId&&(!active.finalSong||prepared.trimmedFrames>0)
           ?Math.min(Math.round(Math.min(4.95,this.musicFade)*SAMPLE_RATE),Math.floor(prepared.frames/2),Math.floor(prefetch.candidate.item.durationSeconds*SAMPLE_RATE/2)):0;
         if(prepared.frames-overlap<pos)overlap=0;
         try {
           const edge=active.kind==='music'?Math.min(Math.floor(prepared.frames/2),Math.round(this.musicEdge*SAMPLE_RATE)):0;
           while(pos<prepared.frames&&!stop.signal.aborted){
             if(overlap&&pos===prepared.frames-overlap&&!this.#skip){
+              if(prefetch.settled&&!prefetch.error&&prefetch.result.frames<overlap*2){overlap=Math.floor(prefetch.result.frames/2);if(overlap&&pos<prepared.frames-overlap)continue;}
               // If the prepared item is late or the policy has changed, play sequentially.
-              if(prefetch.settled&&!prefetch.error&&prefetch.result.frames>=overlap*2){
-                const end=new Date(Math.max(Date.parse(outgoing.startedAt)+outgoing.durationSeconds*1000,+this.now()+overlap/SAMPLE_RATE*1000));
-                const incoming=this.controller.claimOverlap(prefetch.candidate,outgoing.playbackId,this.now(),end);
+              if(overlap&&prefetch.settled&&!prefetch.error&&prefetch.result.frames>=overlap*2){
+                const end=new Date(Math.max(playableEnd(outgoing,prepared),+this.now()+overlap/SAMPLE_RATE*1000));
+                const incoming=this.controller.claimOverlap(prefetch.candidate,outgoing.playbackId,this.now(),end,trimmedDuration(prepared));
                 if(incoming){
                   tailPrepared=prepared;this.#tail={item:outgoing,prepared:tailPrepared,position:pos,state:'fading out'};prepared=prefetch.result;prefetch.result=null;prefetch=null;this.#next=null;
                   active=incoming;this.#current=incoming;this.#skip=false;position=0;overlapped=true;this.#deck={item:incoming,prepared,position:0,state:'fading in'};this.#phase='crossfade';this.#transition={frames:overlap,position:0};
@@ -169,19 +180,19 @@ export class LivePlayout {
                   try{
                     for(let offset=0;offset<overlap&&!stop.signal.aborted;){
                       const n=Math.min(BLOCK,overlap-offset);
-                      const mixed=mix(await readFrames(file,pos+offset,n),await readFrames(nextFile,offset,n),offset,overlap,!!this.presenter,window);
+                      const mixed=mix(await readFrames(file,tailPrepared.startFrame+pos+offset,n),await readFrames(nextFile,prepared.startFrame+offset,n),offset,overlap,!!this.presenter,window);
                       await this.#write(mixed,'music');offset+=n;position=offset;this.#deck.position=offset;this.#tail.position=pos+offset;this.#transition.position=offset;
                     }
                   }finally{await nextFile.close();}
                   if(!stop.signal.aborted){
                     // The sample clock normally reaches the catalogue duration. If
                     // rounding leaves it slightly short, deliver more incoming PCM.
-                    const naturalEnd=Date.parse(outgoing.startedAt)+outgoing.durationSeconds*1000;
+                    const naturalEnd=playableEnd(outgoing,tailPrepared);
                     while(+this.now()<naturalEnd-40&&!stop.signal.aborted&&position<prepared.frames){
                       const n=Math.min(BLOCK,prepared.frames-position);const extraFile=await open(prepared.path,'r');
-                      try{await this.#write(envelope(await readFrames(extraFile,position,n),position,prepared.frames,0,0,false,!!this.presenter),'music');}finally{await extraFile.close();}position+=n;this.#deck.position=position;
+                      try{await this.#write(envelope(await readFrames(extraFile,prepared.startFrame+position,n),position,prepared.frames,0,0,false,!!this.presenter),'music');}finally{await extraFile.close();}position+=n;this.#deck.position=position;
                     }
-                    if(!stop.signal.aborted){this.controller.finishOverlap(outgoing.playbackId,this.now());this.onEvent({type:'end',item:outgoing,skipped:false,interrupted:false});handled++;}
+                    if(!stop.signal.aborted){this.controller.finishOverlap(outgoing.playbackId,this.now(),trimmedDuration(tailPrepared));this.onEvent({type:'end',item:outgoing,skipped:false,interrupted:false});handled++;}
                   }
                   break;
                 }
@@ -191,7 +202,7 @@ export class LivePlayout {
               overlap=!prefetch.settled&&prepared.frames-pos>12000+BLOCK?prepared.frames-pos-BLOCK:0;
             }
             if(this.#skip&&active.kind==='music'&&skipStart===null){skipStart=pos;skipFrames=Math.min(12000,prepared.frames-pos);overlap=0;this.#deck.state='skipping';}
-            const n=Math.min(BLOCK,prepared.frames-pos,overlap?prepared.frames-overlap-pos:Infinity,skipStart===null?Infinity:skipStart+skipFrames-pos),buf=await readFrames(file,pos,n);
+            const n=Math.min(BLOCK,prepared.frames-pos,overlap?prepared.frames-overlap-pos:Infinity,skipStart===null?Infinity:skipStart+skipFrames-pos),buf=await readFrames(file,prepared.startFrame+pos,n);
             const shaped=envelope(buf,pos,prepared.frames,position?0:edge,overlap?Math.min(edge,overlap):edge,false,!!this.presenter);
             if(skipStart!==null)for(let f=0;f<n;f++){const g=skipGain(pos-skipStart+f,skipFrames);for(let c=0;c<2;c++){const i=f*2+c;if(this.presenter)shaped[i]*=g;else shaped.writeInt16LE(Math.round(shaped.readInt16LE(i*2)*g),i*2);}}
             await this.#write(shaped,active.kind);pos+=n;this.#deck.position=pos;
@@ -207,10 +218,10 @@ export class LivePlayout {
         else if(skipped)this.controller.finish(active.playbackId,'skipped',this.now());
         else {
           // Pad small decoder/probe rounding differences; never complete a play early.
-          const end=Date.parse(active.startedAt)+active.durationSeconds*1000;
+          const end=playableEnd(active,prepared);
           while(+this.now()<end-40&&!stop.signal.aborted)await this.#write(silence,'idle');
           if(stop.signal.aborted)this.controller.interrupt(active.playbackId,this.now());
-          else this.controller.finish(active.playbackId,'completed',this.now());
+          else this.controller.finish(active.playbackId,'completed',this.now(),trimmedDuration(prepared));
         }
         this.onEvent({type:'end',item:active,skipped,interrupted:stop.signal.aborted});active=null;this.#current=null;this.#deck=null;this.#phase='preparing';position=0;handled++;
         await prepared.dispose();prepared=null;

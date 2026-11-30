@@ -89,10 +89,10 @@ export class PersistentAutomation {
     return result;
   }
   // Predict the next item after natural completion without committing either play.
-  previewFollowing(playbackId, end) {
+  previewFollowing(playbackId, end, playableDurationSeconds) {
     const seed=randomBytes(4).readUInt32LE(), rollback={}; let result;
     try {this.#db.atomic(()=>{
-      this.finish(playbackId,'completed',end);
+      this.finish(playbackId,'completed',end,playableDurationSeconds);
       const item=this.next(end,seeded(seed));result=item?{seed,item}:null;
       throw rollback;
     });} catch(error){if(error!==rollback)throw error;}
@@ -106,13 +106,15 @@ export class PersistentAutomation {
   }
   // Only music can overlap, and only when both the start and natural end of
   // the outgoing track predict the same next music item. No ads or intros overlap.
-  claimOverlap(preview,outgoingId,now,end) {
+  claimOverlap(preview,outgoingId,now,end,playableDurationSeconds) {
     return this.#db.atomic(()=>{
       const station=this.#db.loadStation(),state=this.#db.loadAutomation();
       if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision)throw Error('Station ownership or configuration changed');
       const cp=state.checkpoint,old=cp.outstanding;
-      if(!preview||preview.item?.kind!=='music'||!Number.isInteger(preview.seed)||!old||old.kind!=='music'||old.finalSong||state.playbackId!==outgoingId||this.#db.openTail()||this.#db.loadPending()||this.#db.pendingJingle()||cp.fault||cp.owedJingle||+now<(cp.lastTime??0)||+end-+now<=0||+end-+now>5000||+end<Date.parse(old.startedAt)+old.durationSeconds*1000-50)return null;
+      if(playableDurationSeconds!==undefined&&(!old||old.kind!=='music'||!Number.isFinite(playableDurationSeconds)||playableDurationSeconds<=0||playableDurationSeconds>old.durationSeconds+0.05))throw Error('Invalid trimmed music duration');
+      if(!preview||preview.item?.kind!=='music'||!Number.isInteger(preview.seed)||!old||old.kind!=='music'||(old.finalSong&&playableDurationSeconds===undefined)||state.playbackId!==outgoingId||this.#db.openTail()||this.#db.loadPending()||this.#db.pendingJingle()||cp.fault||cp.owedJingle||+now<(cp.lastTime??0)||+end-+now<=0||+end-+now>5000||+end<Date.parse(old.startedAt)+(playableDurationSeconds??old.durationSeconds)*1000-50)return null;
       const scheduler=new Scheduler(station.config.slots,station.config.timezone);
+      if(playableDurationSeconds!==undefined&&scheduler.willHandover(new Date(old.startedAt),playableDurationSeconds,cp.key))return null;
       const occurrence=scheduler.resolve(now);
       if((occurrence&&occurrence.key!==cp.key)||scheduler.willHandover(now,(+end-+now)/1000,cp.key))return null;
       const plan=at=>{
@@ -127,10 +129,10 @@ export class PersistentAutomation {
       return {...actual.item,playbackId:id};
     });
   }
-  finishOverlap(outgoingId,now=new Date()) {
+  finishOverlap(outgoingId,now=new Date(),playableDurationSeconds) {
     return this.#run(engine=>{
       if(this.#db.openTail()?.id!==outgoingId||engine.playing?.kind!=='music')throw Error('Unknown outgoing song');
-      this.#db.finishPlayback(outgoingId,'completed',now);
+      this.#db.finishPlayback(outgoingId,'completed',now,playableDurationSeconds);
     });
   }
   interrupt(playbackId,now=new Date()) {
@@ -142,12 +144,12 @@ export class PersistentAutomation {
       engine.finish(engine.playing.token,'failed',now);engine.clearFault();state.playbackId=null;
     });
   }
-  finish(playbackId,outcome,now=new Date()) {
+  finish(playbackId,outcome,now=new Date(),playableDurationSeconds) {
     return this.#run((engine,state)=>{
       if(!playbackId||state.playbackId!==playbackId||!engine.playing) throw Error('Unknown or stale durable playback ID');
       if(this.#db.openTail())throw Error('Finish outgoing overlap first');
-      engine.finish(engine.playing.token,outcome,now);
-      this.#db.finishPlayback(playbackId,outcome,now);
+      engine.finish(engine.playing.token,outcome,now,playableDurationSeconds);
+      this.#db.finishPlayback(playbackId,outcome,now,playableDurationSeconds);
       state.playbackId=null;
     });
   }

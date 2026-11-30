@@ -240,14 +240,16 @@ export class RadioDatabase {
       return id;
     });
   }
-  finishPlayback(id, outcome, endedAt) {
+  finishPlayback(id, outcome, endedAt, playableDurationSeconds) {
     if (!['completed','failed','skipped','interrupted'].includes(outcome)) throw Error('Invalid playback outcome');
     return this.#transaction(() => {
       const p=this.#db.prepare('SELECT * FROM playback WHERE id=?').get(id); if(!p) throw Error('Unknown playback ID');
       const end=iso(endedAt);
       if (p.outcome!==null) { if(p.outcome===outcome && p.completedAt===end) return; throw Error('Playback already finalised'); }
       if(end<p.startedAt || (outcome==='skipped' && p.kind!=='music')) throw Error('Invalid playback completion');
-      if(outcome==='completed' && Date.parse(end)<Date.parse(p.startedAt)+this.getAsset(p.assetId).durationSeconds*1000-50) throw Error('Premature completion');
+      const duration=this.getAsset(p.assetId).durationSeconds;
+      if(playableDurationSeconds!==undefined&&(p.kind!=='music'||outcome!=='completed'||!Number.isFinite(playableDurationSeconds)||playableDurationSeconds<=0||playableDurationSeconds>duration+0.05))throw Error('Invalid trimmed music duration');
+      if(outcome==='completed' && Date.parse(end)<Date.parse(p.startedAt)+(playableDurationSeconds??duration)*1000-50) throw Error('Premature completion');
       this.#db.prepare('UPDATE playback SET outcome=?,completedAt=? WHERE id=?').run(outcome,end,id);
       if(p.kind==='advert' && outcome==='completed') this.record({campaignId:p.campaignId,startedAt:p.startedAt,completedAt:end});
       if(p.afterAdId && outcome==='completed') this.#db.prepare('UPDATE playback SET settled=1 WHERE id=?').run(p.afterAdId);

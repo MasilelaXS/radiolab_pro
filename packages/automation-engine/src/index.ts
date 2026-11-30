@@ -144,11 +144,12 @@ export class AutomationEngine {
     for(let i=0;i<this.current!.tracks.length*2;i++){const id=this.rotation!.next();if(!this.unavailable.has(id))return this.emit('music',id,now);}
     return null;
   }
-  finish(token: number, outcome: Outcome, now: Date): void {
+  finish(token: number, outcome: Outcome, now: Date, playableDurationSeconds?: number): void {
     const item=this.outstanding;
     if(!item || item.token!==token) throw Error('Unknown or stale playback token');
     if(!['completed','failed','skipped'].includes(outcome) || (outcome==='skipped' && item.kind!=='music')) throw Error('Invalid playback outcome');
-    if(outcome==='completed' && +now < Date.parse(item.startedAt)+item.durationSeconds*1000-50) throw Error('Premature completion');
+    if(playableDurationSeconds!==undefined && (item.kind!=='music'||outcome!=='completed'||!Number.isFinite(playableDurationSeconds)||playableDurationSeconds<=0||playableDurationSeconds>item.durationSeconds+0.05)) throw Error('Invalid trimmed music duration');
+    if(outcome==='completed' && +now < Date.parse(item.startedAt)+(playableDurationSeconds??item.durationSeconds)*1000-50) throw Error('Premature completion');
     this.time(now);
     if(item.kind==='advert' && outcome==='completed') this.ledger.record({campaignId:item.campaignId!,startedAt:item.startedAt,completedAt:now.toISOString()});
     this.outstanding=undefined;

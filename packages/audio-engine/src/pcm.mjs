@@ -69,15 +69,16 @@ export async function* renderPcm(items,options={}) {
     }
   } finally {await file?.close();await nextFile?.close();await iterator.return?.();}
 }
-export async function inspectSilence(item,{thresholdDb=-50,waveformBins=0,signal}={}) {
+export async function inspectSilence(item,{thresholdDb=-50,waveformBins=0,signal,startFrame=0,frameCount=item.frames}={}) {
   check(item);if(!Number.isFinite(thresholdDb)||thresholdDb>0||thresholdDb<-100)throw Error('Invalid silence threshold');
-  const threshold=32768*10**(thresholdDb/20),file=await open(item.path,'r');let first=-1,last=-1;const waveform=waveformBins?waveformAccumulator(item.frames,waveformBins):null;
+  if(!Number.isSafeInteger(startFrame)||startFrame<0||!Number.isSafeInteger(frameCount)||frameCount<1||startFrame+frameCount>item.frames)throw Error('Invalid PCM analysis range');
+  const threshold=32768*10**(thresholdDb/20),file=await open(item.path,'r');let first=-1,last=-1;const waveform=waveformBins?waveformAccumulator(frameCount,waveformBins):null;
   try {
-    for(let pos=0;pos<item.frames;) {
-      signal?.throwIfAborted();const count=Math.min(BLOCK,item.frames-pos),buf=await read(file,pos,count);
+    for(let pos=0;pos<frameCount;) {
+      signal?.throwIfAborted();const count=Math.min(BLOCK,frameCount-pos),buf=await read(file,startFrame+pos,count);
       for(let f=0;f<count;f++){const peak=Math.max(Math.abs(buf.readInt16LE(f*4)),Math.abs(buf.readInt16LE(f*4+2)));if(peak>=threshold){if(first<0)first=pos+f;last=pos+f;}waveform?.add(pos+f,peak);}
       pos+=count;
     }
-    return {silent:first<0,leadingFrames:first<0?item.frames:first,trailingFrames:last<0?item.frames:item.frames-1-last,...(waveform?{waveform:waveform.snapshot()}:{})};
+    return {silent:first<0,leadingFrames:first<0?frameCount:first,trailingFrames:last<0?frameCount:frameCount-1-last,...(waveform?{waveform:waveform.snapshot()}:{})};
   } finally {await file.close();}
 }
