@@ -39,7 +39,7 @@ export function fullPlaylistRows({playlist,activePlaylist,rotation,studio,unavai
       current?.assetId===id&&current.kind==='music'?'playing':
       unavailable.has(id)?'unavailable':
       pending&&!activeSet.has(id)?'pending':
-      next?.assetId===id&&next.kind==='music'&&next.state!=='failed'?'next':
+      next?.assetId===id&&next.kind==='music'&&next.playlistId===playlist?.id&&next.state!=='failed'&&(!rotation?.bag?.length||remaining.has(id))?'next':
       rotation?.cycle>0&&!remaining.has(id)?'played':'queued';
     return {id,kind:'music',role};
   });
@@ -49,10 +49,10 @@ export function presenterActions({live,controller,station,presenter,capture,sess
   const micAvailable=()=>!!capture&&!capture.failed;
   const asset=id=>{const a=db.getAsset(id);return {title:a?.title??'Unavailable media',artist:a?.artist??''};};
   function status(){
-    const cp=db.loadAutomation?.()?.checkpoint??controller.status(),item=live.current;
+    const configuration=configurationView(db),cp=configuration.checkpoint??db.loadAutomation?.()?.checkpoint??controller.status(),item=live.current;
     const studio=live.studioStatus?.()??null;
     if(studio)for(const key of ['current','outgoing','next'])if(studio[key])Object.assign(studio[key],asset(studio[key].assetId));
-    const configuration=configurationView(db),desired=configuration.config,pending=configuration.pending;
+    const desired=configuration.config,pending=configuration.pending;
     const playlistId=cp.playlistId??desired?.fallbackId??(desired?.playlists.length===1?desired.playlists[0].id:null);
     const activePlaylist=configuration.activeConfig?.playlists.find(p=>p.id===playlistId),playlist=desired?.playlists.find(p=>p.id===playlistId);
     const unavailable=new Set((db.quarantinedAssets?.()??[]).map(a=>a.assetId));

@@ -9,6 +9,36 @@ function seeded(seed) {
   return ()=>{n=(n+0x6D2B79F5)>>>0;let t=Math.imul(n^(n>>>15),1|n);t^=t+Math.imul(t^(t>>>7),61|t);return ((t^(t>>>14))>>>0)/4294967296;};
 }
 const same=(a,b)=>a?.assetId===b?.assetId&&a?.kind===b?.kind&&a?.playlistId===b?.playlistId&&a?.campaignId===b?.campaignId&&a?.token===b?.token;
+// Reconcile runtime rotation against the latest authoritative configuration.
+// The outstanding item, token and playback journal remain unchanged for retained programmes.
+export function migrateCheckpoint(db, previous, next, checkpoint, random=Math.random) {
+    const engine=new AutomationEngine(next,db,random);
+    const old=previous.playlists.find(p=>p.id===checkpoint.playlistId);
+    const active=next.playlists.find(p=>p.id===checkpoint.playlistId);
+    const jingles=new Set(next.assets.filter(a=>a.kind==='jingle').map(a=>a.id));
+    const manual=checkpoint.manualJingles.filter(id=>jingles.has(id));
+    if(active&&old) {
+      const prior=checkpoint.rotation, members=new Set(active.tracks);
+      let rotation=prior;
+      if(prior){
+        const oldIds=new Set(old.tracks),remaining=new Set(prior.bag.filter(id=>members.has(id)));
+        const added=active.tracks.filter(id=>!oldIds.has(id));
+        for(const id of added)remaining.add(id);
+        const bag=prior.cycle===0?[]:(!active.shuffle&&prior.cycle===1?active.tracks.filter(id=>remaining.has(id)):[...prior.bag.filter(id=>members.has(id)),...added]);
+        const pendingIds=new Set(bag),previousOrder=prior.order??old.tracks;
+        const prefix=previousOrder.filter(id=>members.has(id)&&!pendingIds.has(id));
+        const order=prior.cycle?[...prefix,...bag]:[];
+        rotation={...prior,bag,order,last:members.has(prior.last)?prior.last:null};
+      }
+      engine.restore({...checkpoint,rotation,introPending:checkpoint.introPending||old.introJingleId!==active.introJingleId,manualJingles:manual,regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
+    } else if(active) {
+      engine.restore({...engine.snapshot(),playlistId:active.id,key:checkpoint.key,rotation:new PlaylistRotation(active,random).snapshot(),introPending:true,token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
+    } else {
+      engine.restore({...engine.snapshot(),token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
+    }
+    return engine.snapshot();
+  }
+
 // The caller must stop the previous audio process before requesting explicit takeover.
 export class PersistentAutomation {
   #owner=randomUUID();
@@ -43,37 +73,9 @@ export class PersistentAutomation {
       db.saveAutomation(this.#owner,station.revision,engine.snapshot(),null);
     });
   }
-  #migrate(previous, next, checkpoint) {
-    const engine=new AutomationEngine(next,this.#db,this.#random);
-    const old=previous.playlists.find(p=>p.id===checkpoint.playlistId);
-    const active=next.playlists.find(p=>p.id===checkpoint.playlistId);
-    const jingles=new Set(next.assets.filter(a=>a.kind==='jingle').map(a=>a.id));
-    const manual=checkpoint.manualJingles.filter(id=>jingles.has(id));
-    if(active&&old) {
-      const campaignIds=new Set(next.campaigns.map(c=>c.id));
-      const prior=checkpoint.rotation, members=new Set(active.tracks);
-      let rotation=prior;
-      if(prior){
-        const oldIds=new Set(old.tracks),remaining=new Set(prior.bag.filter(id=>members.has(id)));
-        const added=active.tracks.filter(id=>!oldIds.has(id));
-        for(const id of added)remaining.add(id);
-        const bag=prior.cycle===0?[]:(!active.shuffle&&prior.cycle===1?active.tracks.filter(id=>remaining.has(id)):[...prior.bag.filter(id=>members.has(id)),...added]);
-        const pendingIds=new Set(bag),previousOrder=prior.order??old.tracks;
-        const prefix=previousOrder.filter(id=>members.has(id)&&!pendingIds.has(id));
-        const order=prior.cycle?[...prefix,...bag]:[];
-        rotation={...prior,bag,order,last:members.has(prior.last)?prior.last:null};
-      }
-      engine.restore({...checkpoint,rotation,introPending:checkpoint.introPending||old.introJingleId!==active.introJingleId,manualJingles:manual,breakAds:checkpoint.breakAds.filter(id=>campaignIds.has(id)),regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
-    } else if(active) {
-      engine.restore({...engine.snapshot(),playlistId:active.id,key:checkpoint.key,rotation:new PlaylistRotation(active,this.#random).snapshot(),introPending:true,token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
-    } else {
-      engine.restore({...engine.snapshot(),token:checkpoint.token,lastTime:checkpoint.lastTime,manualJingles:manual});
-    }
-    return engine.snapshot();
-  }
   #run(fn, applyPending=false, random=this.#random) {
     return this.#db.atomic(()=>{
-      if(applyPending) this.#db.applyPending(this.#owner,(old,next,checkpoint)=>this.#migrate(old,next,checkpoint));
+      if(applyPending) this.#db.applyPending(this.#owner,(old,next,checkpoint)=>migrateCheckpoint(this.#db,old,next,checkpoint,this.#random));
       const station=this.#db.loadStation(), state=this.#db.loadAutomation();
       if(!station||!state||state.owner!==this.#owner||state.revision!==station.revision) throw Error('Station ownership or configuration changed');
       const engine=new AutomationEngine(station.config,this.#db,random,new Set(this.#db.quarantinedAssets().map(a=>a.assetId)));

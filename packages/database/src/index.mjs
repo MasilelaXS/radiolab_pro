@@ -171,7 +171,7 @@ export class RadioDatabase {
   }
   // A deferred read transaction gives a consistent snapshot without acquiring a writer lock.
   configurationView() {
-    if(this.#inTransaction){const active=this.loadStation(),pending=this.loadPending();return {revision:active?.revision??0,activeConfig:active?.config,config:pending?.config??active?.config,pending:!!pending,editToken:pending?.editToken??null};}
+    if(this.#inTransaction){const active=this.loadStation(),pending=this.loadPending();return {revision:active?.revision??0,activeConfig:active?.config,config:pending?.config??active?.config,pending:!!pending,editToken:pending?.editToken??null,checkpoint:this.loadAutomation()?.checkpoint??null};}
     this.#db.exec('BEGIN');this.#inTransaction=true;
     try{const view=this.configurationView();this.#db.exec('COMMIT');return view;}
     catch(error){this.#db.exec('ROLLBACK');throw error;}finally{this.#inTransaction=false;}
@@ -184,6 +184,46 @@ export class RadioDatabase {
   loadPending() {
     const row=this.#db.prepare('SELECT baseRevision,body FROM pending_config WHERE id=1').get();
     return row?{baseRevision:row.baseRevision,editToken:createHash('sha256').update(row.body).digest('hex'),config:{...JSON.parse(row.body),assets:this.#engineAssets()}}:null;
+  }
+  // Commit configuration and reconcile the runtime checkpoint in one transaction.
+  // Only the in-flight audio item is retained; playlist membership never waits for playout.
+  commitStation(config, expectedRevision, validate, editToken, migrate) {
+    if(typeof validate!=='function'||typeof migrate!=='function'||config.timezone!==this.#timezone) throw Error('Station validator and matching timezone required');
+    return this.#transaction(()=>{
+      const station=this.loadStation(), state=this.loadAutomation(), pending=this.loadPending();
+      const revision=station?.revision??0;
+      if(revision!==expectedRevision) throw Error('Station configuration changed; reload before saving');
+      if(pending?pending.baseRevision!==revision||pending.editToken!==editToken:editToken!=null) throw Error('Pending configuration changed; reload before saving');
+      const {assets:_ignored,...body}=config;
+      const clean=JSON.parse(JSON.stringify(body)), next={...clean,assets:this.#engineAssets()};
+      validate(next);
+      let checkpoint=null;
+      if(state){
+        if(!station||state.revision!==revision) throw Error('Checkpoint configuration revision mismatch');
+        const cp=state.checkpoint, active=cp.playlistId;
+        if(active&&!clean.playlists.some(p=>p.id===active)){
+          if(!clean.fallbackId) throw Error('Removing active playlist requires a fallback');
+          if(state.playbackId||cp.outstanding||cp.owedJingle||cp.fault||this.pendingJingle()||this.openPlayback()||this.openTail()) throw Error('Cannot remove the active programme while audio or a protected obligation is outstanding');
+        }
+        checkpoint=migrate(station.config,next,cp);
+      }
+      this.#db.prepare('INSERT INTO station_config VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,body=excluded.body').run(revision+1,JSON.stringify(clean));
+      if(state)this.saveAutomation(state.owner,revision+1,checkpoint,state.playbackId);
+      if(pending)this.#db.exec('DELETE FROM pending_config');
+      return {pending:false,...this.loadStation()};
+    });
+  }
+  // Upgrade old staged edits without dropping them. A legacy removal of the
+  // current programme must still wait for its protected audio to finish.
+  promoteLegacyPending(validate,migrate) {
+    return this.#transaction(()=>{
+      const pending=this.loadPending();if(!pending)return false;
+      const state=this.loadAutomation(),cp=state?.checkpoint;
+      if(cp?.playlistId&&!pending.config.playlists.some(p=>p.id===cp.playlistId)&&
+        (state.playbackId||cp.outstanding||cp.owedJingle||cp.fault||this.pendingJingle()||this.openPlayback()||this.openTail()))return false;
+      this.commitStation(pending.config,pending.baseRevision,validate,pending.editToken,migrate);
+      return true;
+    });
   }
   stageStation(config, expectedRevision, validate, editToken=null) {
     if(typeof validate!=='function'||config.timezone!==this.#timezone) throw Error('Station validator and matching timezone required');
