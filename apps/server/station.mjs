@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RadioDatabase } from '../../packages/database/src/index.mjs';
 import { MusicLibrary } from '../../packages/music-library/src/index.mjs';
-import { PersistentAutomation } from '../../packages/database/src/controller.mjs';
+import { PersistentAutomation, migrateCheckpoint } from '../../packages/database/src/controller.mjs';
 import { AutomationEngine, AdPlanner, StationClock } from '../../dist/automation-engine/src/index.js';
 
 function validateShape(config) {
@@ -19,10 +19,12 @@ export async function openStation(config) {
   try {
     const library=new MusicLibrary(db,join(config.dataDir,'media'));
     const validate=c=>{validateShape(c);new AutomationEngine(c,db);};
+    const migrate=(old,next,checkpoint)=>migrateCheckpoint(db,old,next,checkpoint);
+    db.promoteLegacyPending(validate,migrate);
     return {
       db,library,
       status(){const station=db.loadStation(),state=db.loadAutomation();return {storage:'ready',configured:!!station,revision:station?.revision??0,pendingConfiguration:!!db.loadPending(),plannerOwned:!!state?.owner,playbackOutstanding:!!state?.playbackId};},
-      save(config,revision,editToken=null){return db.stageStation(config,revision,validate,editToken);},
+      save(config,revision,editToken=null){return db.commitStation(config,revision,validate,editToken,migrate);},
       adReport(date){const station=db.loadStation();return station?new AdPlanner(station.config.campaigns,new StationClock(config.timezone),db).report(date):[];},
       createAutomation(options){return new PersistentAutomation(db,options);},
       close(){db.close();}

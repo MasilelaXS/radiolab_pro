@@ -26,14 +26,41 @@ function wave(peaks,progress=0,style='blue'){
 }
 function paintWave(canvas,peaks,progress=0,style='blue'){
   const ctx=canvas.getContext('2d');if(!ctx)return;
-  ctx.fillStyle='#f3f4f8';ctx.fillRect(0,0,512,92);ctx.strokeStyle='#dfe2eb';ctx.beginPath();ctx.moveTo(0,46);ctx.lineTo(512,46);ctx.stroke();
-  if(peaks?.length){const w=512/peaks.length;for(let i=0;i<peaks.length;i++){const h=Math.max(1,Math.min(1,peaks[i])*86);ctx.fillStyle=i/peaks.length<progress?(style==='gold'?'#9d88db':'#5144c5'):'#c3c6d8';ctx.fillRect(i*w,46-h/2,Math.max(1,w-1),h);}if(progress>0){ctx.fillStyle='#211c3c';ctx.fillRect(Math.min(510,progress*512),0,2,92);}}
-  else{ctx.fillStyle='#777b8f';ctx.font='14px Segoe UI';ctx.textAlign='center';ctx.fillText('No decoded waveform',256,50);}
+  const dark=style==='blue'&&!canvas.classList.contains('studio-scope');ctx.fillStyle=dark?'#342052':'#f3f4f8';ctx.fillRect(0,0,512,92);ctx.strokeStyle=dark?'#604881':'#dfe2eb';ctx.beginPath();ctx.moveTo(0,46);ctx.lineTo(512,46);ctx.stroke();
+  if(peaks?.length){const w=512/peaks.length;for(let i=0;i<peaks.length;i++){const h=Math.max(1,Math.min(1,peaks[i])*86);ctx.fillStyle=i/peaks.length<progress?(dark?'#a36dff':style==='gold'?'#9d88db':'#5144c5'):(dark?'#a69abf':'#c3c6d8');ctx.fillRect(i*w,46-h/2,Math.max(1,w-1),h);}if(progress>0){ctx.fillStyle=dark?'#fff':'#211c3c';ctx.fillRect(Math.min(510,progress*512),0,2,92);}}
+  else{ctx.fillStyle=dark?'#d8cce8':'#777b8f';ctx.font='14px Segoe UI';ctx.textAlign='center';ctx.fillText('No decoded waveform',256,50);}
 }
 function artwork(variant='',id=null){
   const art=el('div',undefined,'track-art '+variant);art.setAttribute('aria-hidden','true');
   const disc=el('div',undefined,'art-disc');disc.append(icon('music'));art.append(disc);
-  if(id){const img=el('img');img.alt='';img.decoding='async';img.hidden=true;img.addEventListener('load',()=>{img.hidden=false;disc.hidden=true;});img.addEventListener('error',()=>img.remove());img.src='/api/v1/artwork?'+new URLSearchParams({id});art.append(img);}return art;
+  if(id){
+    const img=el('img');img.alt='';img.decoding='async';img.hidden=true;art.append(img);
+    const url='/api/v1/artwork?'+new URLSearchParams({id});
+    const show=async(attempt=0)=>{
+      if(!art.isConnected)return;
+      let objectUrl;
+      try{
+        const response=await fetch(url,{signal:AbortSignal.timeout(30000)});
+        if(response.status===404){art.title='No embedded album artwork';return;}
+        if(!response.ok)throw Error('Artwork unavailable');
+        const blob=await response.blob();
+        if(!art.isConnected)return;
+        if(blob.type!=='image/jpeg'||!blob.size)throw Error('Invalid artwork response');
+        objectUrl=URL.createObjectURL(blob);
+        img.src=objectUrl;await img.decode();
+        if(art.isConnected){img.hidden=false;disc.hidden=true;art.title='Embedded album artwork';}
+      }catch{
+        img.hidden=true;disc.hidden=false;
+        if(attempt<2&&art.isConnected)setTimeout(()=>void show(attempt+1),2000*(attempt+1));
+        else art.title='Embedded artwork could not be loaded';
+      }finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+    };
+    // The deck is assembled off-DOM; start after it has been attached.
+    if(variant==='queue-art'&&typeof IntersectionObserver==='function'){
+      const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){observer.disconnect();void show();}},{rootMargin:'0px'});
+      queueMicrotask(()=>{if(art.isConnected)observer.observe(art);});
+    }else queueMicrotask(()=>void show());
+  }return art;
 }
 function deck(label,d,rate,style,execute=null){
   const p=el('section',undefined,'studio-deck '+(style==='gold'?'deck-next':'deck-primary')),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
@@ -61,13 +88,13 @@ function meter(label,value){
   const row=el('div',undefined,'studio-meter'),bar=el('meter');bar.min=-60;bar.max=0;bar.low=-36;bar.high=-6;bar.optimum=-12;bar.value=Math.max(-60,Math.min(0,value??-60));bar.setAttribute('aria-label',label+' peak dBFS');row.append(el('strong',label),bar,el('span',Number.isFinite(value)&&value>-60?value.toFixed(1)+' dBFS':'−∞ dBFS','muted'));return row;
 }
 function studioPanel(data,execute,transport,extras,previousOpen){
-  const s=data.studio,root=el('div',undefined,'studio-workspace'),decks=el('div',undefined,'studio-decks'),rate=s?.sampleRate??48000;
+  const s=data.studio,root=el('div',undefined,'studio-v8'),decks=el('div',undefined,'v8-decks'),rate=s?.sampleRate??48000;
   const first=s?.outgoing??s?.current,second=s?.outgoing?s.current:s?.next;
   decks.append(deck(s?.outgoing?'OUTGOING':'NOW PLAYING',first,rate,'blue',s?.outgoing?null:execute),deck(s?.outgoing?'INCOMING':'UP NEXT',second,rate,'gold'));root.append(transport);
-  const stage=el('div',undefined,'player-stage');stage.append(decks);
+  const stage=el('div',undefined,'v8-player');stage.append(decks);
   const mix=el('section',undefined,'studio-output'),head=el('div',undefined,'studio-section-head');head.append(el('h2','OUTPUT · dBFS'),el('span',s?s.phase:'Offline','muted studio-phase'));mix.append(head);
   const live=s?.meter&&Date.now()-s.meter.at<2500?s.meter:null;
-  const scope=wave(live?.scope,1);scope.classList.add('studio-scope');mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb));
+  const scope=wave(live?.scope,1,'scope');scope.classList.add('studio-scope');mix.append(meter('L',live?.leftDb),meter('R',live?.rightDb));
   if(s?.transition){const p=el('progress',undefined,'crossfade-progress');p.max=s.transition.frames;p.value=s.transition.position;p.setAttribute('aria-label','Active crossfade progress');const transition=el('div',undefined,'transition-strip');transition.append(el('span','Crossfade · '+(s.transition.frames/rate).toFixed(1)+' s'),p);decks.append(transition);}
   const g=s?.masterGainDb??0,f=s?.musicFade??4;
   const gain=el('input');gain.type='range';gain.min='-30';gain.max='0';gain.step='1';gain.value=g;gain.disabled=!s;gain.setAttribute('aria-label','Master volume in decibels');
@@ -83,8 +110,8 @@ function studioPanel(data,execute,transport,extras,previousOpen){
   const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a','Edit playlist','text-link');link.href='#playlists';
   playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation')+(data.programmeMode?' · '+data.programmeMode:''):'No playlist selected','playlist-count'));
   qhead.append(playlistTitle,link);queue.append(qhead);
-  if(data.configurationPending)queue.append(el('div','Changes saved · activate at the next safe playback boundary','playlist-pending'));
-  const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','#'),el('span','TITLE'),el('span','TIME'));queue.append(subtitle);
+  if(data.configurationPending)queue.append(el('div','Legacy configuration · awaiting protected playback boundary','playlist-pending'));
+  const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','#'),el('span','TITLE / ARTIST'),el('span','TIME'));queue.append(subtitle);
   const rows=data.playQueue??[];
   if(rows.length){const list=el('ol',undefined,'studio-queue');for(const [i,a] of rows.entries()){
     const row=el('li'),number=el('span',String(i+1).padStart(2,'0'),'track-index'),meta=el('span',undefined,'track-meta');
@@ -92,11 +119,11 @@ function studioPanel(data,execute,transport,extras,previousOpen){
     else if(a.role==='next'){row.className='track-next';number.replaceChildren(icon('skip-forward'));}
     else if(a.role==='played')row.className='track-played';
     else if(a.role==='pending'||a.role==='unavailable')row.className='track-pending';
-    meta.append(el('strong',a.title),el('small',a.removed?'Finishing · removed from saved playlist':a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Earlier in rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
+    meta.title=a.title+(a.artist?' — '+a.artist:'');meta.append(el('strong',a.title),el('small',a.removed?'Finishing · removed from saved playlist':a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Earlier in rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,artwork('queue-art',a.kind==='music'?a.id:null),meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
   }queue.append(list);}
   else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p',p?'Waiting for next rotation':'Start the station to see the play queue'));queue.append(empty);}
   queue.append(el('small','Playback proceeds down the list. All songs stay visible.','queue-note'));
-  const workspace=el('div',undefined,'studio-columns');workspace.append(stage,queue);root.append(workspace);return root;
+  const workspace=el('div',undefined,'v8-columns');workspace.append(stage,queue);root.append(workspace);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.
 const instances=new WeakMap();
@@ -125,7 +152,7 @@ function updateTelemetry(root,original,s,connected){
   phase.textContent=!connected?'Offline':s?s.phase:'Waiting';
   const sample=connected&&s?.meter&&Date.now()-s.meter.at<1200?s.meter:null;
   root.querySelectorAll('.studio-meter').forEach((row,i)=>{const value=i?sample?.rightDb:sample?.leftDb;row.querySelector('meter').value=Math.max(-60,Math.min(0,value??-60));row.querySelector('span').textContent=Number.isFinite(value)&&value>-60?value.toFixed(1)+' dBFS':'−∞ dBFS';});
-  const scope=root.querySelector('.studio-scope');if(scope?.closest('details')?.open)paintWave(scope,sample?.scope,1);
+  const scope=root.querySelector('.studio-scope');if(scope?.closest('details')?.open)paintWave(scope,sample?.scope,1,'scope');
   const progress=root.querySelector('.crossfade-progress');
   if(progress&&s?.transition){progress.max=s.transition.frames;progress.value=s.transition.position;}
 }
@@ -163,11 +190,11 @@ export function renderPresenter(view,data,reload){
   const previousOpen=!!(previous?.root.isConnected&&previous.root.querySelector('.studio-advanced')?.open);
   const sameTrack=previous?.original?.current?.playbackId===data.studio?.current?.playbackId;
   const oldList=previous?.root.isConnected?previous.root.querySelector('.studio-queue'):null,oldPlaying=oldList?.querySelector('.track-playing');
-  const follow=!!(oldList&&oldPlaying&&oldPlaying.offsetTop>=oldList.scrollTop&&oldPlaying.offsetTop<oldList.scrollTop+oldList.clientHeight);
+  const follow=!oldList||!!(oldPlaying&&oldPlaying.getBoundingClientRect().bottom>=oldList.getBoundingClientRect().top&&oldPlaying.getBoundingClientRect().top<=oldList.getBoundingClientRect().bottom);
   const scroll=oldList?.scrollTop??0;
   previous?.stop?.();
-  const root=el('div',undefined,'studio-root'),section=el('section',undefined,'studio-transport'),current=data.current,mic=data.microphone??{},life=data.lifecycle??{};
-  const feedback=el('p',notice,noticeFailed?'bad studio-feedback':'muted studio-feedback');feedback.setAttribute('role','status');root.append(feedback);
+  const root=el('div',undefined,'studio-root studio-r8'),section=el('section',undefined,'studio-transport'),current=data.current,mic=data.microphone??{},life=data.lifecycle??{};
+  const feedback=el('p',notice,noticeFailed?'bad studio-feedback':'muted studio-feedback');feedback.setAttribute('role','status');root.append(feedback);if(notice&&!noticeFailed)setTimeout(()=>{if(feedback.isConnected&&feedback.textContent===notice&&!noticeFailed)feedback.textContent='';},3500);
   async function execute(action,fields={}){
     if(root.dataset.presenterBusy)return;
     root.dataset.presenterBusy='true';const before=new Map([...root.querySelectorAll('button,input,select')].map(b=>[b,b.disabled]));for(const b of before.keys())b.disabled=true;
@@ -202,7 +229,7 @@ export function renderPresenter(view,data,reload){
 
   root.append(studioPanel(data,execute,section,extras,previousOpen));
   const note=el('p','Local playout · TikTok not connected','studio-local-note muted');root.append(note);
-  view.replaceChildren(root);const list=root.querySelector('.studio-queue');if(list){list.scrollTop=scroll;if(!sameTrack&&follow)list.querySelector('.track-playing')?.scrollIntoView({block:'nearest'});}
+  view.replaceChildren(root);const list=root.querySelector('.studio-queue');if(list){list.scrollTop=scroll;if(follow&&(!sameTrack||!oldList)){const playing=list.querySelector('.track-playing');if(playing)list.scrollTop=Math.max(0,playing.offsetTop-list.clientHeight*.35);}}
   const instance={root,signature,session:data.session,connected:data.connected,original:data.studio,apply:(s,connected)=>updateTelemetry(root,data.studio,s,connected)};
   instances.set(view,instance);startLiveUpdates(view,instance,reload);
 }

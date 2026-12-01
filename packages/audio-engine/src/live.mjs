@@ -168,6 +168,7 @@ export class LivePlayout {
           job.result=null;job=null;
           this.#current=active;this.#skip=false;this.#seek=null;position=0;this.#next=null;this.#deck={item:active,prepared,position:0,state:'playing'};this.#phase='playing';this.onEvent({type:'start',item:active});
         }
+        const planningStamp=this.controller.configurationStamp?.();
         if(handled+1<maxItems&&!stop.signal.aborted&&!this.#skip){
           const projectedEnd=new Date(playableEnd(active,prepared));
           const following=this.controller.previewFollowing(active.playbackId,projectedEnd,trimmedDuration(prepared));
@@ -181,7 +182,7 @@ export class LivePlayout {
             }else {await alternate?.dispose();alternate=null;}
           }
         }
-        const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0,seeked=false,rendered=position,seekFade=false,skipChecked=false,lastCheck=0,stamp=this.controller.configurationStamp?.();
+        const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0,seeked=false,rendered=position,seekFade=false,skipChecked=false,lastCheck=0,stamp=planningStamp;
         const outgoing=active;
         let overlap=active.kind==='music'&&prefetch?.candidate.item.kind==='music'&&prefetch.candidate.item.assetId!==active.assetId&&(!active.finalSong||prepared.trimmedFrames>0)
           ?Math.min(Math.round(Math.min(4.95,this.musicFade)*SAMPLE_RATE),Math.floor(prepared.frames/2),Math.floor(prefetch.candidate.item.durationSeconds*SAMPLE_RATE/2)):0;
