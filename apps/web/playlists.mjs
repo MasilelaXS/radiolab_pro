@@ -16,7 +16,7 @@ export async function browseAvailable(readPage,{search='',excluded=new Set(),kin
     signal?.throwIfAborted();
     if(!Array.isArray(data.items))throw Error('Invalid media catalogue response.');
     for(const a of data.items){
-      if(a.quarantined||a.archived||excluded.has(a.id)||seen.has(a.id))continue;
+      if(a.quarantined||a.archived||a.unavailable||excluded.has(a.id)||seen.has(a.id))continue;
       seen.add(a.id);
       if(skipped<offset){skipped++;continue;}
       items.push(a);
@@ -51,17 +51,18 @@ function mediaBrowser({title,kind,existing,single=false,max=5000,onAdd}){
   const add=button(single?'Select media':'Add selected',()=>{if(!chosen.size||closed)return;onAdd([...chosen.values()]);modal.close();});
   ui.actions.prepend(add);
   function select(a,value){
-    if(value){if(single)chosen.clear();if(chosen.size<capacity&&!excluded.has(a.id))chosen.set(a.id,a);}
+    if(value){if(excluded.has(a.id)||a.quarantined||a.archived||a.unavailable)return;if(single)chosen.clear();if(chosen.size<capacity)chosen.set(a.id,a);}
     else chosen.delete(a.id);
   }
   function render(){
     if(closed)return;
+    const scroll=results.scrollTop,focused=results.contains(document.activeElement)?document.activeElement.dataset.mediaId:null;
     count.textContent=chosen.size+' selected'+(capacity===0?' · Playlist limit reached':'');
     add.textContent=single?'Select media':'Add '+chosen.size+' selected';
     add.disabled=!chosen.size||loading;clear.disabled=!chosen.size;
     master.checked=items.length>0&&items.every(a=>chosen.has(a.id));
     master.indeterminate=!master.checked&&items.some(a=>chosen.has(a.id));
-    master.disabled=loading||!items.length||capacity===0;
+    master.disabled=loading||!items.length||capacity===0||(!master.checked&&!master.indeterminate&&chosen.size>=capacity);
     prev.disabled=loading||offset===0;next.disabled=loading||!hasMore;
     pageLabel.textContent=items.length?'Showing '+(offset+1)+'–'+(offset+items.length):'';
     results.replaceChildren();
@@ -69,16 +70,19 @@ function mediaBrowser({title,kind,existing,single=false,max=5000,onAdd}){
     for(const a of items){
       const row=el('label',undefined,'browser-media-row'),check=el('input'),meta=el('span',undefined,'browser-media-meta');
       check.type=single?'radio':'checkbox';if(single)check.name='playlist-single-media';
-      check.checked=chosen.has(a.id);check.disabled=loading||(!single&&!check.checked&&chosen.size>=capacity);
+      check.dataset.mediaId=a.id;check.checked=chosen.has(a.id);check.disabled=loading||(!single&&!check.checked&&chosen.size>=capacity);
       check.setAttribute('aria-label','Select '+a.title+(a.artist?' by '+a.artist:''));
       meta.append(el('strong',a.title),el('small',a.artist||'Unknown artist','muted'));
       row.append(check,meta,el('span',duration(a.durationSeconds),'muted browser-duration'));
       row.classList.toggle('selected',check.checked);
       check.addEventListener('change',()=>{select(a,check.checked);render();});results.append(row);
+      if(focused===a.id&&!check.disabled)check.focus({preventScroll:true});
     }
+    results.scrollTop=scroll;
   }
   async function load(){
     if(closed)return;
+    results.scrollTop=0;
     const seq=++serial;abort?.abort();abort=new AbortController();loading=true;items=[];hasMore=false;status.textContent='Loading media…';render();
     try{
       const d=await browseAvailable(async(params,signal)=>{
