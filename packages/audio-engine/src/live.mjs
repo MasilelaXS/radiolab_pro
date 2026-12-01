@@ -212,7 +212,7 @@ export class LivePlayout {
                 const remain=(prepared.frames-pos)/SAMPLE_RATE;
                 const effective=seeked?Math.min(active.durationSeconds,(rendered+prepared.frames-pos)/SAMPLE_RATE):trimmedDuration(prepared);
                 const candidate=this.#skip&&this.controller.previewAfterSkip
-                  ?this.controller.previewAfterSkip(active.playbackId,new Date(wall+Math.min(250,remain*1000)),prefetch?.candidate.seed)
+                  ?this.controller.previewAfterSkip(active.playbackId,new Date(wall+Math.min(250,remain*1000)),prefetch?.candidate.seed??alternate?.candidate.seed)
                   :this.controller.previewFollowing(active.playbackId,new Date(Math.max(wall+remain*1000,Date.parse(active.startedAt)+(effective??active.durationSeconds)*1000)),effective,prefetch?.candidate.seed);
                 await selectPreparation(candidate);
                 this.#next=prefetch??null;stamp=latest;skipChecked=this.#skip;overlap=0;
