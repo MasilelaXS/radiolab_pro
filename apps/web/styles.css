@@ -154,3 +154,21 @@ body[data-page=presenter] .studio-root{flex:1}
 .playlist-editor-list{padding:0;margin:9px 0 0;list-style:none;max-height:300px;overflow:auto;scrollbar-gutter:stable}
 .playlist-editor-list li{display:flex;align-items:center;gap:9px;padding:8px 2px;border-bottom:1px solid var(--border)}.playlist-editor-list li:last-child{border:0}.playlist-track-number{font-size:11px;min-width:22px;text-align:center;color:var(--muted)}.playlist-track-actions{display:flex;gap:4px;flex:none}.playlist-editor-list button{font-size:11px;padding:5px 8px}
 @media(max-width:520px){.browser-toolbar,.playlist-edit-heading{flex-wrap:wrap}.browser-toolbar input{flex-basis:100%}.browser-media-row{padding:9px}.playlist-track-actions{gap:2px}.playlist-editor-list li{gap:5px}.playlist-track-number{min-width:14px}}
+
+/* R5: persistent playlist workspace; only catalogue selection opens a modal. */
+body:has([data-playlist-editing]) #refresh{visibility:hidden}
+.playlist-workspace{max-width:1000px;margin:0 auto;min-width:0;padding:20px}
+.playlist-workspace-header,.playlist-workspace-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.playlist-workspace-header{border-bottom:1px solid var(--border);padding-bottom:14px}
+.playlist-workspace-header h2,.playlist-workspace-header p{margin:0}.playlist-workspace-header p{margin-top:4px;font-size:12px}
+.playlist-workspace-footer{border-top:1px solid var(--border);padding-top:12px;position:sticky;bottom:0;background:#fff;z-index:2}.playlist-workspace-footer p{margin:0;font-size:12px}.playlist-workspace-footer .row-actions{margin-left:auto;flex-shrink:0}
+.playlist-form .field{display:flex;flex-direction:column;gap:6px;margin:12px 0;font-size:12px;color:var(--muted);font-weight:550}.playlist-form .field input{width:100%;max-width:500px}
+.playlist-settings{margin:14px 0;border:1px solid var(--border);border-radius:10px;padding:11px 14px}.playlist-settings summary{font-size:13px;font-weight:650;cursor:pointer}.playlist-workspace .playlist-editor-list{max-height:min(55dvh,520px)}
+.playlist-media-modal[open]{width:min(760px,calc(100vw - 24px));height:min(680px,calc(100dvh - 24px));max-height:calc(100dvh - 24px)}
+.playlist-media-modal .dialog-body{display:flex;flex-direction:column;overflow:hidden;padding:12px 22px;min-height:0}
+.playlist-media-modal .playlist-browser{display:flex;flex-direction:column;flex:1;min-height:0;padding:0}
+.playlist-media-modal .browser-toolbar,.playlist-media-modal .browser-controls,.playlist-media-modal .browser-nav,.playlist-media-modal .browser-status{flex:none}
+.playlist-media-modal .browser-results{flex:1;min-height:0;max-height:none}
+.playlist-media-modal .dialog-actions{flex-direction:row-reverse;justify-content:flex-start}
+.playlist-media-modal .dialog-actions button:first-child{min-width:136px}
+@media(max-width:520px){.playlist-workspace{padding:12px}.playlist-workspace-header,.playlist-workspace-footer{flex-wrap:wrap}.playlist-media-modal .dialog-body{padding:10px 12px}.playlist-media-modal .dialog-header,.playlist-media-modal .dialog-footer{padding:12px}.playlist-media-modal .browser-toolbar{flex-wrap:nowrap}.playlist-media-modal .browser-toolbar input{flex-basis:auto}}
