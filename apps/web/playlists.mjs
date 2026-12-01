@@ -5,55 +5,147 @@ function field(label,control){const l=el('label',label,'field');l.append(control
 function checkbox(label,checked){const input=el('input');input.type='checkbox';input.checked=checked;const l=el('label',undefined,'check-field');l.append(input,document.createTextNode(label));return {input,label:l};}
 const duration=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 async function read(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(5000)});const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to load playlists.');return d;}
+// Browse only eligible library items; scan raw catalogue pages until the visible
+// page is full, so exclusions never produce misleading empty intermediate pages.
+export async function browseAvailable(readPage,{search='',excluded=new Set(),kind='music',offset=0,limit=30,signal}={}){
+  let rawOffset=0,skipped=0,items=[],hasMore=true;
+  const seen=new Set();
+  while(hasMore&&items.length<=limit){
+    signal?.throwIfAborted();
+    const data=await readPage({kind,search,offset:rawOffset,limit:100},signal);
+    signal?.throwIfAborted();
+    if(!Array.isArray(data.items))throw Error('Invalid media catalogue response.');
+    for(const a of data.items){
+      if(a.quarantined||a.archived||excluded.has(a.id)||seen.has(a.id))continue;
+      seen.add(a.id);
+      if(skipped<offset){skipped++;continue;}
+      items.push(a);
+      if(items.length>limit)break;
+    }
+    rawOffset+=data.items.length;
+    hasMore=!!data.hasMore&&data.items.length>0;
+  }
+  return {items:items.slice(0,limit),hasMore:items.length>limit};
+}
+export function appendUnique(existing,additions,max=5000){
+  const byId=new Set(existing.map(a=>a.id)),result=[...existing];
+  for(const a of additions)if(!byId.has(a.id)&&result.length<max&&!a.quarantined&&!a.archived&&!a.unavailable){result.push(a);byId.add(a.id);}
+  return result;
+}
+function mediaBrowser({title,kind,existing,single=false,max=5000,onAdd}){
+  const ui=dialog(title,'Search your media library and select '+(single?'one item.':'one or more items. Already added media is hidden.'),()=>{});
+  ui.content.className='playlist-browser';
+  const excluded=new Set(existing.map(a=>a.id)),chosen=new Map(),capacity=single?1:Math.max(0,max-existing.length),pageSize=30;
+  let offset=0,serial=0,abort,closed=false,loading=false,items=[],hasMore=false,timer;
+  const modal=ui.content.closest('dialog');
+  modal.addEventListener('close',()=>{closed=true;clearTimeout(timer);abort?.abort();});
+  ui.actions.firstElementChild.textContent='Cancel';
+  const search=el('input');search.type='search';search.placeholder='Search by title or artist';search.maxLength=200;search.setAttribute('aria-label','Search media library');
+  const status=el('p',undefined,'muted browser-status');status.setAttribute('role','status');
+  const count=el('span',undefined,'browser-count');
+  const master=el('input');master.type='checkbox';master.setAttribute('aria-label','Select all on this page');
+  const masterLabel=el('label',undefined,'browser-select-all');masterLabel.append(master,document.createTextNode('Select page'));
+  const results=el('div',undefined,'browser-results'),nav=el('div',undefined,'browser-nav'),pageLabel=el('span',undefined,'muted');
+  const prev=button('Previous',()=>{offset=Math.max(0,offset-pageSize);void load();}),next=button('Next',()=>{offset+=pageSize;void load();});
+  const clear=button('Clear selection',()=>{chosen.clear();render();});
+  const add=button(single?'Select media':'Add selected',()=>{if(!chosen.size||closed)return;onAdd([...chosen.values()]);modal.close();});
+  ui.actions.prepend(add);
+  function select(a,value){
+    if(value){if(single)chosen.clear();if(chosen.size<capacity&&!excluded.has(a.id))chosen.set(a.id,a);}
+    else chosen.delete(a.id);
+  }
+  function render(){
+    if(closed)return;
+    count.textContent=chosen.size+' selected'+(capacity===0?' · Playlist limit reached':'');
+    add.textContent=single?'Select media':'Add '+chosen.size+' selected';
+    add.disabled=!chosen.size||loading;clear.disabled=!chosen.size;
+    master.checked=items.length>0&&items.every(a=>chosen.has(a.id));
+    master.indeterminate=!master.checked&&items.some(a=>chosen.has(a.id));
+    master.disabled=loading||!items.length||capacity===0;
+    prev.disabled=loading||offset===0;next.disabled=loading||!hasMore;
+    pageLabel.textContent=items.length?'Showing '+(offset+1)+'–'+(offset+items.length):'';
+    results.replaceChildren();
+    if(!items.length&&!loading){results.append(el('p',search.value?'No available matching media.':'No available media. All matching items may already be added.', 'browser-empty'));return;}
+    for(const a of items){
+      const row=el('label',undefined,'browser-media-row'),check=el('input'),meta=el('span',undefined,'browser-media-meta');
+      check.type=single?'radio':'checkbox';if(single)check.name='playlist-single-media';
+      check.checked=chosen.has(a.id);check.disabled=loading||(!single&&!check.checked&&chosen.size>=capacity);
+      check.setAttribute('aria-label','Select '+a.title+(a.artist?' by '+a.artist:''));
+      meta.append(el('strong',a.title),el('small',a.artist||'Unknown artist','muted'));
+      row.append(check,meta,el('span',duration(a.durationSeconds),'muted browser-duration'));
+      row.classList.toggle('selected',check.checked);
+      check.addEventListener('change',()=>{select(a,check.checked);render();});results.append(row);
+    }
+  }
+  async function load(){
+    if(closed)return;
+    const seq=++serial;abort?.abort();abort=new AbortController();loading=true;items=[];hasMore=false;status.textContent='Loading media…';render();
+    try{
+      const d=await browseAvailable(async(params,signal)=>{
+        const r=await fetch('/api/v1/library?'+new URLSearchParams(params),{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
+        if(r.status===401){location.replace('/login');throw Error('Session expired.');}
+        if(!r.ok)throw Error('Unable to load media (HTTP '+r.status+').');return r.json();
+      },{kind,search:search.value,excluded,offset,limit:pageSize,signal:abort.signal});
+      if(seq!==serial||closed)return;
+      items=d.items;hasMore=d.hasMore;status.textContent=items.length?'':'No available results.';
+    }catch(e){if(seq===serial&&!closed)status.textContent=e.message;}
+    finally{if(seq===serial&&!closed){loading=false;render();}}
+  }
+  master.addEventListener('change',()=>{for(const a of items)select(a,master.checked);render();});
+  search.addEventListener('input',()=>{clearTimeout(timer);offset=0;++serial;abort?.abort();loading=true;items=[];hasMore=false;status.textContent='Searching…';render();timer=setTimeout(load,200);});
+  search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();clearTimeout(timer);offset=0;void load();}});
+  const imports=importButton(()=>{offset=0;search.value='';void load();},{kind,single,label:'Import audio',onImported:assets=>{for(const a of assets)if(!excluded.has(a.id))select(a,true);render();}});
+  const toolbar=el('div',undefined,'browser-toolbar');toolbar.append(search,imports);
+  const controls=el('div',undefined,'browser-controls');if(!single)controls.append(masterLabel);controls.append(count,clear);
+  nav.append(prev,pageLabel,next);
+  ui.content.append(toolbar,controls,status,results,nav);
+  render();void load();
+}
+
 function editor(data,onRefresh){
   const p=data.playlist,creating=!p;
-  const ui=dialog(creating?'Create playlist':'Edit playlist','Changes are saved to the station configuration and activated at a safe playback boundary if needed.',onRefresh);
+  const ui=dialog(creating?'Create playlist':'Edit playlist','Manage playlist contents and jingle settings. Saving updates the station immediately.',onRefresh);
   ui.content.className='playlist-editor';
   const name=el('input');name.value=p?.id??'';name.maxLength=128;name.readOnly=!creating;
   const shuffle=checkbox('Shuffle from the first rotation',p?.shuffle??false),fallback=checkbox('Use as fallback when no programme is scheduled',p?data.fallbackId===p.id:!data.fallbackId);
   const general=el('input'),specialEvery=el('input');for(const n of [general,specialEvery]){n.type='number';n.min='0';n.max='10000';n.step='1';}
   general.value=String(p?.generalEvery??0);specialEvery.value=String(p?.specialEvery??0);general.readOnly=!data.generalJingleCount;
   let tracks=[...(p?.tracks??[])],intro=p?.intro??null,special=[...(p?.special??[])];
-  const selected=el('div'),results=el('div'),search=el('input'),mode=el('select'),pickerStatus=el('p',undefined,'muted');pickerStatus.setAttribute('role','status');
-  search.type='search';search.placeholder='Search title or artist';search.setAttribute('aria-label','Find audio');search.maxLength=200;
-  for(const [v,label] of [['tracks','Music tracks'],['intro','Introduction jingle'],['special','Special jingles']]){const o=el('option',label);o.value=v;mode.append(o);}
-  mode.setAttribute('aria-label','Select media for');
-  let offset=0,serial=0,busy=false;
+  const selected=el('div',undefined,'playlist-contents');
+  function browseTracks(){mediaBrowser({title:'Add songs',kind:'music',existing:tracks,onAdd:assets=>{tracks=appendUnique(tracks,assets);refreshSelection();}});}
+  function browseIntro(){mediaBrowser({title:'Select introduction',kind:'jingle',existing:intro?[intro]:[],single:true,onAdd:assets=>{if(assets.length)intro=assets[0];refreshSelection();}});}
+  function browseSpecial(){mediaBrowser({title:'Add special jingles',kind:'jingle',existing:special,max:500,onAdd:assets=>{special=appendUnique(special,assets,500);refreshSelection();}});}
   function refreshSelection(){
-    const list=el('ol',undefined,'playlist-tracks');
-    tracks.forEach((a,i)=>{const li=el('li'),label=el('span',a.title+(a.artist?' · '+a.artist:'')+' · '+duration(a.durationSeconds)+(a.unavailable?' · Unavailable':''));const up=button('Up',()=>{[tracks[i-1],tracks[i]]=[tracks[i],tracks[i-1]];refreshSelection();}),down=button('Down',()=>{[tracks[i],tracks[i+1]]=[tracks[i+1],tracks[i]];refreshSelection();});up.disabled=i===0;down.disabled=i===tracks.length-1;up.setAttribute('aria-label','Move '+a.title+' up');down.setAttribute('aria-label','Move '+a.title+' down');li.append(label,up,down,button('Remove',()=>{tracks.splice(i,1);refreshSelection();}));list.append(li);});
-    const specialList=el('ul',undefined,'playlist-tracks');special.forEach((a,i)=>{const li=el('li');li.append(el('span',a.title+(a.unavailable?' · Unavailable':'')),button('Remove',()=>{special.splice(i,1);refreshSelection();}));specialList.append(li);});
-    const introRow=el('div',undefined,'row-actions');introRow.append(el('span',intro?intro.title+(intro.unavailable?' · Unavailable':''):'No introduction selected'));if(intro)introRow.append(button('Remove',()=>{intro=null;refreshSelection();}));
-    selected.replaceChildren(el('h3','Tracks · '+tracks.length+' · '+duration(tracks.reduce((sum,a)=>sum+a.durationSeconds,0))),tracks.length?list:el('p','Add music using the media picker.','muted'),el('h3','Mandatory introduction'),introRow,el('h3','Special jingles'),special.length?specialList:el('p','No special jingles selected.','muted'));
+    const list=el('ol',undefined,'playlist-editor-list');
+    tracks.forEach((a,i)=>{
+      const li=el('li'),meta=el('div',undefined,'playlist-track-meta'),actions=el('div',undefined,'playlist-track-actions');
+      meta.append(el('strong',a.title),el('small',(a.artist||'Unknown artist')+' · '+duration(a.durationSeconds)+(a.unavailable?' · Unavailable':''),'muted'));
+      const up=button('↑',()=>{[tracks[i-1],tracks[i]]=[tracks[i],tracks[i-1]];refreshSelection();}),down=button('↓',()=>{[tracks[i],tracks[i+1]]=[tracks[i+1],tracks[i]];refreshSelection();});
+      up.disabled=i===0;down.disabled=i===tracks.length-1;up.setAttribute('aria-label','Move '+a.title+' up');down.setAttribute('aria-label','Move '+a.title+' down');
+      const remove=button('Remove',()=>{tracks.splice(i,1);refreshSelection();});remove.setAttribute('aria-label','Remove '+a.title);
+      actions.append(up,down,remove);li.append(el('span',i+1,'playlist-track-number'),meta,actions);list.append(li);
+    });
+    const section=el('section',undefined,'playlist-edit-section'),head=el('div',undefined,'playlist-edit-heading'),info=el('div');
+    info.append(el('h3','Songs'),el('p',tracks.length+' tracks · '+duration(tracks.reduce((sum,a)=>sum+a.durationSeconds,0)),'muted'));
+    const add=button('+ Add songs',browseTracks);add.className='playlist-add';add.disabled=tracks.length>=5000;
+    head.append(info,add);section.append(head,tracks.length?list:el('p','No songs yet. Add songs from your media library.','browser-empty'));
+    const jingles=el('section',undefined,'playlist-edit-section'),introRow=el('div',undefined,'playlist-edit-heading'),introInfo=el('div');
+    introInfo.append(el('h3','Introduction jingle'),el('p',intro?intro.title+(intro.unavailable?' · Unavailable':''):'No introduction selected','muted'));
+    const introActions=el('div',undefined,'row-actions');introActions.append(button(intro?'Change':'Select',browseIntro));if(intro)introActions.append(button('Remove',()=>{intro=null;refreshSelection();}));
+    introRow.append(introInfo,introActions);jingles.append(introRow);
+    const specialHead=el('div',undefined,'playlist-edit-heading');specialHead.append(el('h3','Special jingles · '+special.length),button('+ Add jingles',browseSpecial));jingles.append(specialHead);
+    const specialList=el('ul',undefined,'playlist-editor-list');special.forEach((a,i)=>{const li=el('li');li.append(el('div',a.title+(a.unavailable?' · Unavailable':''),'playlist-track-meta'),button('Remove',()=>{special.splice(i,1);refreshSelection();}));specialList.append(li);});
+    if(special.length)jingles.append(specialList);else jingles.append(el('p','No special jingles selected.','muted'));
+    selected.replaceChildren(section,jingles);
   }
-  async function find(){
-    const seq=++serial,type=mode.value;pickerStatus.textContent='Searching…';results.replaceChildren();
-    try{const d=await read('/api/v1/library?'+new URLSearchParams({kind:type==='tracks'?'music':'jingle',search:search.value,limit:'30',offset:String(offset)}));if(seq!==serial)return;
-      for(const a of d.items){const row=el('div',undefined,'picker-row');row.append(el('span',a.title+(a.artist?' · '+a.artist:'')+(a.quarantined?' · Quarantined':'')));const add=button(type==='intro'?'Select':'Add',()=>{if(type==='tracks'&&!tracks.some(t=>t.id===a.id))tracks.push(a);if(type==='intro')intro=a;if(type==='special'&&!special.some(t=>t.id===a.id))special.push(a);refreshSelection();});add.disabled=busy||a.quarantined;row.append(add);results.append(row);}
-      pickerStatus.textContent=d.items.length?'Select available media.':'No matching media. Use the import buttons above to add audio.';
-      const prev=button('Previous',()=>{offset=Math.max(0,offset-30);void find();}),next=button('Next',()=>{offset+=30;void find();});prev.disabled=busy||offset===0;next.disabled=busy||!d.hasMore;const nav=el('div',undefined,'row-actions');nav.append(prev,next);results.append(nav);
-    }catch(e){if(seq===serial)pickerStatus.textContent=e.message;}
-  }
-  const filters=el('div',undefined,'filters');filters.append(mode,search,button('Search',()=>{offset=0;void find();}));mode.addEventListener('change',()=>{offset=0;void find();});search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();offset=0;void find();}});
-  const importActions=el('div',undefined,'direct-imports');
-  function afterImport(){offset=0;search.value='';void find();}
-  function addTracks(assets){for(const a of assets)if(!tracks.some(t=>t.id===a.id))tracks.push(a);refreshSelection();}
-  function addIntro(assets){if(assets.length)intro=assets[0];refreshSelection();}
-  function addSpecial(assets){for(const a of assets)if(!special.some(t=>t.id===a.id))special.push(a);refreshSelection();}
-  importActions.append(
-    importButton(afterImport,{kind:'music',label:'Import songs',onImported:addTracks}),
-    importButton(afterImport,{kind:'jingle',label:'Import introduction',single:true,onImported:addIntro}),
-    importButton(afterImport,{kind:'jingle',label:'Import special jingles',onImported:addSpecial})
-  );
-  const picker=el('div',undefined,'playlist-picker');picker.append(el('h3','Add audio to this playlist'),el('p','Import files directly or select audio already in your library.','muted'),importActions,el('h3','Select existing audio'),filters,pickerStatus,results);
-  ui.content.append(field('Playlist name',name),shuffle.label,fallback.label,picker,selected,field('General jingle every N completed songs (0 = off)',general),el('p',data.generalJingleCount?data.generalJingleCount+' general station jingles configured.':'General station jingles are not configured yet.','muted'),field('Special jingle every N completed songs (0 = off)',specialEvery));refreshSelection();void find();
+  ui.content.append(field('Playlist name',name),shuffle.label,fallback.label,selected,field('General jingle every N completed songs (0 = off)',general),el('p',data.generalJingleCount?data.generalJingleCount+' general station jingles configured.':'General station jingles are not configured yet.','muted'),field('Special jingle every N completed songs (0 = off)',specialEvery));refreshSelection();
   const save=button('Save playlist',async()=>{
     if(!name.value.trim()){ui.message('Enter a playlist name.',true);name.focus();return;}if(!tracks.length){ui.message('Import or select at least one song.',true);return;}if(!intro){ui.message('Import or select an introduction jingle.',true);return;}
     const generalEvery=general.value===''?NaN:Number(general.value),specialCadence=specialEvery.value===''?NaN:Number(specialEvery.value);
     if(![generalEvery,specialCadence].every(n=>Number.isInteger(n)&&n>=0&&n<=10000)){ui.message('Enter a valid jingle frequency.',true);return;}
-    busy=true;++serial;ui.busy(true);
+    ui.busy(true);
     try{const r=await write('playlist-save',{revision:data.revision,editToken:data.editToken,create:creating,fallback:fallback.input.checked,playlist:{id:name.value.trim(),tracks:tracks.map(a=>a.id),shuffle:shuffle.input.checked,introJingleId:intro.id,jingles:{generalEvery,specialEvery:specialCadence,specialIds:special.map(a=>a.id)}}});ui.changed();ui.message(r.pending?'Legacy configuration is waiting for a protected playback boundary.':'Playlist saved.');ui.content.inert=true;save.remove();}
-    catch(e){ui.message(e.message,true);}finally{busy=false;ui.busy(false);}
+    catch(e){ui.message(e.message,true);}finally{ui.busy(false);}
   });ui.actions.prepend(save);
 }
 export function renderPlaylists(view,data,onRefresh){
