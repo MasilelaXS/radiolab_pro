@@ -27,20 +27,21 @@ export function projectMusicQueue({playlist,rotation,studio,unavailable=new Set(
 // Playlist membership is independent of the current rotation. Never hide played or
 // unavailable music. The front of the list follows the actual committed rotation.
 export function fullPlaylistRows({playlist,activePlaylist,rotation,studio,unavailable=new Set(),pending=false}){
-  const projected=projectMusicQueue({playlist:activePlaylist,rotation,studio,unavailable,pending:false,limit:5004});
-  const members=new Set(playlist?.tracks??[]),activeMembers=new Set(activePlaylist?.tracks??[]),rows=[],shown=new Set();
-  for(const row of projected.rows){
-    if(row.role==='queued'&&!members.has(row.id))continue;
-    if(row.kind==='music'&&!members.has(row.id)&&row.role==='next'&&pending)continue;
-    rows.push({...row,removed:row.kind==='music'&&!members.has(row.id)});shown.add(row.id);
-  }
-  const remaining=new Set(rotation?.bag??[]);
-  for(const id of members){
-    if(shown.has(id))continue;
-    const role=unavailable.has(id)?'unavailable':!activeMembers.has(id)?'pending':rotation?.cycle>0&&!remaining.has(id)?'played':'waiting';
-    rows.push({id,kind:'music',role});
-  }
-  return rows;
+  const members=playlist?.tracks??[],memberSet=new Set(members),activeSet=new Set(activePlaylist?.tracks??[]);
+  const remaining=new Set(rotation?.bag??[]),current=studio?.current,outgoing=studio?.outgoing,next=studio?.next;
+  // Persist the entire cycle order in the engine checkpoint; do not move played songs.
+  const order=rotation?.cycle&&rotation.order?.length?rotation.order:rotation?.cycle
+    ?[...members.filter(id=>!remaining.has(id)&&id!==rotation.last),...(rotation.last?[rotation.last]:[]),...remaining]:members;
+  const ids=[...new Set([...order.filter(id=>memberSet.has(id)),...members])];
+  return ids.map(id=>{
+    const role=outgoing?.assetId===id&&outgoing.kind==='music'?'outgoing':
+      current?.assetId===id&&current.kind==='music'?'playing':
+      unavailable.has(id)?'unavailable':
+      pending&&!activeSet.has(id)?'pending':
+      next?.assetId===id&&next.kind==='music'&&next.state!=='failed'?'next':
+      rotation?.cycle>0&&!remaining.has(id)?'played':'queued';
+    return {id,kind:'music',role};
+  });
 }
 export function presenterActions({live,controller,station,presenter,capture,session=randomUUID(),launchId=null,requestStop=null}){
   const db=station.db;
@@ -57,7 +58,7 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     const rows=fullPlaylistRows({playlist,activePlaylist,rotation:cp.rotation,studio,unavailable,pending:!!pending});
     const batch=db.getAssetsByIds?new Map(db.getAssetsByIds([...new Set(rows.map(row=>row.id))]).map(a=>[a.id,a])):null;
     const playQueue=rows.map(row=>{const a=batch?batch.get(row.id):db.getAsset(row.id);return {...row,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});
-    return {connected:true,session,launchId,studio,playQueue,queueCycle:cp.rotation?.cycle??0,queueTruncated:false,configurationPending:!!pending,configurationRevision:saved?.revision??0,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+    return {connected:true,session,launchId,studio,playQueue,programmeMode:cp.key?.startsWith('fallback:')?'Fallback':cp.key?'Scheduled / continuing':'Standby',queueCycle:cp.rotation?.cycle??0,queueTruncated:false,configurationPending:!!pending,configurationRevision:saved?.revision??0,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
     check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');

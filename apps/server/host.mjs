@@ -78,7 +78,7 @@ export async function createHost(config, station) {
     }catch{return json(503,{error:'Media service unavailable'});}
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
     if (req.url === '/api/v1/health') {
-      return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed' });
+      return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'local-playout', build: 'playlist-playback-r2' });
     }
     if (req.url === '/api/v1/station/status' && station) {
       try { return json(200,station.status()); }

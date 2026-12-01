@@ -132,3 +132,6 @@ body[data-page=presenter] .studio-root{flex:1}
 .playlist-pending{background:#f8f3e9;color:#805a19;padding:6px 8px;border-radius:6px;font-size:10px;margin:0 0 6px;flex:none}
 .studio-workspace .track-played{color:var(--muted);opacity:.85}.studio-workspace .track-pending .track-duration,.studio-workspace .track-pending small{color:var(--warning)}
 @media(min-width:851px) and (max-height:600px){.studio-workspace .deck-primary .track-art{width:66px;height:66px}.studio-workspace .deck-primary .deck-heading{gap:10px}.studio-workspace .deck-primary .deck-detail h2{font-size:20px}}
+
+/* Explicit persistent horizontal metadata and an accessible seek slider. */
+.studio-workspace .deck-primary .deck-heading{display:flex;flex-direction:row;align-items:center;gap:15px}.studio-workspace .deck-primary .deck-detail{flex:1;min-width:0}.studio-workspace .deck-primary .seek-control{display:block;height:22px;cursor:ew-resize}.studio-workspace .track-playing{outline:0}.studio-workspace .track-played{opacity:.72}.studio-workspace .studio-queue{position:relative}.studio-workspace .studio-queue li{scroll-margin:8px}

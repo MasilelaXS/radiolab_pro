@@ -112,8 +112,10 @@ export class AutomationEngine {
     const id=occurrence?.playlistId ?? this.current?.id ?? this.config.fallbackId;
     if(!nextKey || !id) return null;
     if(nextKey!==this.key) {
+      const samePlaylist=this.current?.id===id&&this.rotation!==undefined;
       this.current=this.playlists.get(id)!; this.key=nextKey;
-      this.rotation=new PlaylistRotation(this.current,this.random); this.introPending=true;
+      if(!samePlaylist)this.rotation=new PlaylistRotation(this.current,this.random);
+      this.introPending=true;
       this.afterSong=false; this.completedSongs=0; this.breakAds.clear(); this.regularJingles=[];
     }
     if(this.introPending) { this.introPending=false; return this.emit('intro',this.current!.introJingleId,now); }

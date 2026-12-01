@@ -1,8 +1,9 @@
 import type { Playlist, Occurrence } from '../../shared/src/index.js';
 export type PlaybackItem = { kind: 'intro' | 'music'; assetId: string; playlistId: string };
-export interface RotationState { bag: string[]; last: string | null; cycle: number }
+export interface RotationState { bag: string[]; last: string | null; cycle: number; order?: string[] }
 export class PlaylistRotation {
   private bag: string[] = [];
+  private order: string[] = [];
   private last: string | undefined;
   private cycle = 0;
   private readonly playlist: Playlist;
@@ -10,10 +11,15 @@ export class PlaylistRotation {
     if (!playlist.id || !playlist.introJingleId || !playlist.tracks.length || playlist.tracks.some(t => !t) || new Set(playlist.tracks).size !== playlist.tracks.length) throw Error('Playlist requires unique tracks and an intro');
     this.playlist = structuredClone(playlist);
   }
-  snapshot(): RotationState { return {bag:[...this.bag],last:this.last??null,cycle:this.cycle}; }
+  snapshot(): RotationState { return {bag:[...this.bag],last:this.last??null,cycle:this.cycle,order:[...this.order]}; }
   restore(state: RotationState): void {
     if(!Number.isSafeInteger(state.cycle)||state.cycle<0||new Set(state.bag).size!==state.bag.length||state.bag.some(id=>!this.playlist.tracks.includes(id))||(state.last!==null&&!this.playlist.tracks.includes(state.last))) throw Error('Invalid rotation checkpoint');
     this.bag=[...state.bag]; this.last=state.last??undefined; this.cycle=state.cycle;
+    // Legacy checkpoints did not retain their consumed prefix. Recover membership without inventing a historical shuffle order.
+    const remaining=new Set(this.bag);
+    const order=state.order??(state.cycle?[...this.playlist.tracks.filter(id=>!remaining.has(id)&&id!==state.last),...(state.last?[state.last]:[]),...this.bag]:[]);
+    if(new Set(order).size!==order.length||order.some(id=>!this.playlist.tracks.includes(id))||(state.cycle>0&&order.length!==this.playlist.tracks.length))throw Error('Invalid rotation order');
+    this.order=[...order];
   }
   get effectiveShuffle(): boolean { return this.playlist.shuffle || this.cycle > 1; }
   next(): string {
@@ -29,6 +35,7 @@ export class PlaylistRotation {
         }
         if (this.bag.length > 1 && this.bag[0] === this.last) [this.bag[0], this.bag[1]] = [this.bag[1]!, this.bag[0]!];
       }
+      this.order=[...this.bag];
     }
     this.last = this.bag.shift()!;
     return this.last;

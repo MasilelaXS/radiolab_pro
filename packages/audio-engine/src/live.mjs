@@ -87,7 +87,7 @@ export class LivePlayout {
     const project=(item,prepared,position,state)=>item?{assetId:item.assetId,playbackId:item.playbackId??null,playlistId:item.playlistId,kind:item.kind,frames:prepared?.frames??null,position,trimmedFrames:prepared?.trimmedFrames??0,...(compact?{}:{waveform:prepared?.analysis?.waveform??[],leadingFrames:prepared?.analysis?.leadingFrames??null,trailingFrames:prepared?.analysis?.trailingFrames??null}),state}:null;
     const deck=d=>d?project(d.item,d.prepared,d.position,d.state):null;
     const next=this.#next;
-    return {phase:this.#phase,sampleRate:SAMPLE_RATE,current:deck(this.#deck),outgoing:deck(this.#tail),next:next?project(next.candidate.item,next.result,0,next.error?'failed':next.settled?'ready':'preparing'):null,transition:this.#transition?{...this.#transition}:null,meter:this.#meter?{...this.#meter}:null,musicFade:this.musicFade,masterGainDb:this.#masterGain};
+    return {phase:this.#phase,skipPending:this.#skip,sampleRate:SAMPLE_RATE,current:deck(this.#deck),outgoing:deck(this.#tail),next:next?project(next.candidate.item,next.result,0,next.error?'failed':next.settled?'ready':'preparing'):null,transition:this.#transition?{...this.#transition}:null,meter:this.#meter?{...this.#meter}:null,musicFade:this.musicFade,masterGainDb:this.#masterGain};
   }
   async #write(buffer,kind){
     const pcm=applyMasterGain(this.presenter?this.presenter.process(buffer,kind):buffer,this.#masterGain);
@@ -167,7 +167,7 @@ export class LivePlayout {
           const following=this.controller.previewFollowing(active.playbackId,projectedEnd,trimmedDuration(prepared));
           if(following)prefetch=this.#prepare(following,stop.signal);this.#next=prefetch??null;
         }
-        const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0,seeked=false,rendered=position,seekFade=false;
+        const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0,seeked=false,rendered=position,seekFade=false,skipChecked=false,lastCheck=0,stamp=this.controller.configurationStamp?.();
         const outgoing=active;
         let overlap=active.kind==='music'&&prefetch?.candidate.item.kind==='music'&&prefetch.candidate.item.assetId!==active.assetId&&(!active.finalSong||prepared.trimmedFrames>0)
           ?Math.min(Math.round(Math.min(4.95,this.musicFade)*SAMPLE_RATE),Math.floor(prepared.frames/2),Math.floor(prefetch.candidate.item.durationSeconds*SAMPLE_RATE/2)):0;
@@ -183,10 +183,27 @@ export class LivePlayout {
               const remaining=prepared.frames-pos;
               const effective=Math.min(active.durationSeconds,(rendered+remaining)/SAMPLE_RATE);
               if(handled+1<maxItems&&!stop.signal.aborted){
-                const candidate=this.controller.previewFollowing(active.playbackId,new Date(Math.max(+this.now()+remaining/SAMPLE_RATE*1000,Date.parse(active.startedAt)+effective*1000)),effective);
+                const candidate=this.controller.previewFollowing(active.playbackId,new Date(Math.max(+this.now()+remaining/SAMPLE_RATE*1000,Date.parse(active.startedAt)+effective*1000)),effective,prefetch?.candidate.seed);
                 if(prefetch&&!samePreparation(prefetch.candidate,candidate)){await prefetch.dispose();prefetch=null;}
                 if(candidate){if(prefetch)prefetch.candidate=candidate;else prefetch=this.#prepare(candidate,stop.signal);}
                 this.#next=prefetch??null;
+              }
+            }
+            // Refresh the prepared plan on edits without waiting for the current song to end.
+            // Skip requests use their own projected policy outcome, not the natural completion path.
+            const wall=+this.now();
+            if(skipStart===null&&handled+1<maxItems&&((this.#skip&&!skipChecked)||wall-lastCheck>=500)){
+              lastCheck=wall;
+              const latest=this.controller.configurationStamp?.();
+              if(this.#skip||latest!==stamp){
+                const remain=(prepared.frames-pos)/SAMPLE_RATE;
+                const effective=seeked?Math.min(active.durationSeconds,(rendered+prepared.frames-pos)/SAMPLE_RATE):trimmedDuration(prepared);
+                const candidate=this.#skip&&this.controller.previewAfterSkip
+                  ?this.controller.previewAfterSkip(active.playbackId,new Date(wall+Math.min(250,remain*1000)),prefetch?.candidate.seed)
+                  :this.controller.previewFollowing(active.playbackId,new Date(Math.max(wall+remain*1000,Date.parse(active.startedAt)+(effective??active.durationSeconds)*1000)),effective,prefetch?.candidate.seed);
+                if(prefetch&&(!candidate||!samePreparation(prefetch.candidate,candidate))){await prefetch.dispose();prefetch=null;}
+                if(candidate){if(prefetch)prefetch.candidate=candidate;else prefetch=this.#prepare(candidate,stop.signal);}
+                this.#next=prefetch??null;stamp=latest;skipChecked=this.#skip;overlap=0;
               }
             }
             if(overlap&&pos===prepared.frames-overlap&&!this.#skip){
@@ -225,7 +242,12 @@ export class LivePlayout {
               // A rejected policy claim is final: do not try to bypass programme/ad rules.
               overlap=!prefetch.settled&&prepared.frames-pos>12000+BLOCK?prepared.frames-pos-BLOCK:0;
             }
-            if(this.#skip&&active.kind==='music'&&skipStart===null){skipStart=pos;skipFrames=Math.min(12000,prepared.frames-pos);overlap=0;this.#deck.state='skipping';}
+            if(this.#skip&&active.kind==='music'&&skipStart===null){
+              // Keep the current PCM audible until the next eligible recording is ready.
+              // A genuinely failed preparation is left to the normal failure/quarantine path.
+              if(!prefetch||prefetch.settled){skipStart=pos;skipFrames=Math.min(12000,prepared.frames-pos);overlap=0;this.#deck.state='skipping';}
+              else {overlap=0;this.#deck.state='skip pending';}
+            }
             const n=Math.min(BLOCK,prepared.frames-pos,overlap?prepared.frames-overlap-pos:Infinity,skipStart===null?Infinity:skipStart+skipFrames-pos),buf=await readFrames(file,prepared.startFrame+pos,n);
             const shaped=envelope(buf,pos,prepared.frames,position?0:edge,overlap?Math.min(edge,overlap):edge,false,!!this.presenter);
             if(seekFade){for(let f=0;f<n;f++)for(let c=0;c<2;c++){const i=f*2+c,g=f/Math.max(1,n-1);if(this.presenter)shaped[i]*=g;else shaped.writeInt16LE(Math.round(shaped.readInt16LE(i*2)*g),i*2);}seekFade=false;}

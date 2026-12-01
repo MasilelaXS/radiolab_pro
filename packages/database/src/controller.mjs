@@ -58,7 +58,10 @@ export class PersistentAutomation {
         const added=active.tracks.filter(id=>!oldIds.has(id));
         for(const id of added)remaining.add(id);
         const bag=prior.cycle===0?[]:(!active.shuffle&&prior.cycle===1?active.tracks.filter(id=>remaining.has(id)):[...prior.bag.filter(id=>members.has(id)),...added]);
-        rotation={...prior,bag,last:members.has(prior.last)?prior.last:null};
+        const pendingIds=new Set(bag),previousOrder=prior.order??old.tracks;
+        const prefix=previousOrder.filter(id=>members.has(id)&&!pendingIds.has(id));
+        const order=prior.cycle?[...prefix,...bag]:[];
+        rotation={...prior,bag,order,last:members.has(prior.last)?prior.last:null};
       }
       engine.restore({...checkpoint,rotation,introPending:checkpoint.introPending||old.introJingleId!==active.introJingleId,manualJingles:manual,breakAds:checkpoint.breakAds.filter(id=>campaignIds.has(id)),regularJingles:checkpoint.regularJingles.map(ids=>ids.filter(id=>jingles.has(id))).filter(ids=>ids.length)});
     } else if(active) {
@@ -98,14 +101,27 @@ export class PersistentAutomation {
     return result;
   }
   // Predict the next item after natural completion without committing either play.
-  previewFollowing(playbackId, end, playableDurationSeconds) {
-    const seed=randomBytes(4).readUInt32LE(), rollback={}; let result;
+  previewFollowing(playbackId, end, playableDurationSeconds, seed=randomBytes(4).readUInt32LE()) {
+    const rollback={}; let result;
     try {this.#db.atomic(()=>{
       this.finish(playbackId,'completed',end,playableDurationSeconds);
       const item=this.next(end,seeded(seed));result=item?{seed,item}:null;
       throw rollback;
     });} catch(error){if(error!==rollback)throw error;}
     return result;
+  }
+  // Predict the actual skip boundary, not a natural completion that can insert a different break.
+  previewAfterSkip(playbackId, at, seed=randomBytes(4).readUInt32LE()) {
+    const rollback={};let result;
+    try{this.#db.atomic(()=>{
+      this.finish(playbackId,'skipped',at);
+      const item=this.next(at,seeded(seed));result=item?{seed,item}:null;throw rollback;
+    });}catch(error){if(error!==rollback)throw error;}
+    return result;
+  }
+  configurationStamp(){
+    const saved=this.#db.loadStation(),pending=this.#db.loadPending();
+    return String(saved?.revision??0)+':'+(pending?.editToken??'');
   }
   claim(preview,now=new Date()) {
     if(!preview||!Number.isInteger(preview.seed)||!preview.item)throw Error('Invalid preparation');

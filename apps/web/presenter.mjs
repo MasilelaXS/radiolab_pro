@@ -42,8 +42,11 @@ function deck(label,d,rate,style,execute=null){
   heading.append(artwork(style==='gold'?'next-art':'',d?.kind==='music'?d.assetId:null),details);if(d?.title)details.title=d.title;
   const graph=wave(d?.waveform,total?Math.min(1,seconds/total):0,style);p.append(heading,graph);
   if(execute&&d?.kind==='music'&&d.playbackId&&d.state==='playing'&&total>0){
-    const seek=el('input',undefined,'seek-control');seek.type='range';seek.min='0';seek.max=String(Math.max(0,total-1/rate));seek.step=String(1/rate);seek.value=String(seconds);seek.setAttribute('aria-label','Seek current song');seek.title='Drag to seek';
+    const seek=el('input',undefined,'seek-control');seek.type='range';seek.min='0';seek.max=String(Math.max(0,total-1/rate));seek.step='0.1';seek.value=String(seconds);seek.setAttribute('aria-label','Seek current song');seek.title='Drag to seek';
     const target=()=>Math.min(Number(seek.max),Math.max(0,Number(seek.value)));
+    seek.addEventListener('pointerdown',()=>{seek.dataset.editing='true';});
+    seek.addEventListener('pointercancel',()=>{delete seek.dataset.editing;});
+    seek.addEventListener('pointerup',()=>{delete seek.dataset.editing;});
     seek.addEventListener('input',()=>{seek.dataset.editing='true';seek.setAttribute('aria-valuetext',clock(target()));paintWave(graph,d.waveform,target()/total,style);});
     seek.addEventListener('change',()=>{delete seek.dataset.editing;void execute('seek',{playbackId:d.playbackId,seconds:target()});});
     seek.addEventListener('blur',()=>{delete seek.dataset.editing;});
@@ -77,7 +80,7 @@ function studioPanel(data,execute,transport,extras,previousOpen){
   const controls=el('div',undefined,'studio-mix-controls');controls.append(gainRow,fadeRow);
   const bottom=el('div',undefined,'studio-bottom');bottom.append(controls,advanced);stage.append(bottom);transport.append(mix);
   const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a','Edit playlist','text-link');link.href='#playlists';
-  playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation'):'No playlist selected','playlist-count'));
+  playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation')+(data.programmeMode?' · '+data.programmeMode:''):'No playlist selected','playlist-count'));
   qhead.append(playlistTitle,link);queue.append(qhead);
   if(data.configurationPending)queue.append(el('div','Changes saved · activate at the next safe playback boundary','playlist-pending'));
   const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','#'),el('span','TITLE'),el('span','TIME'));queue.append(subtitle);
@@ -91,7 +94,7 @@ function studioPanel(data,execute,transport,extras,previousOpen){
     meta.append(el('strong',a.title),el('small',a.removed?'Finishing · removed from saved playlist':a.role==='playing'?'Now playing':a.role==='outgoing'?'Fading out':a.role==='next'?'Next':a.role==='played'?'Earlier in rotation':a.role==='pending'?'New · pending activation':a.role==='unavailable'?'Unavailable':a.role==='waiting'?'Waiting for rotation':a.artist||a.kind));row.append(number,meta,el('span',clock(a.durationSeconds),'track-duration'));list.append(row);
   }queue.append(list);}
   else{const empty=el('div',undefined,'playlist-empty');empty.append(icon('list'),el('p',p?'Waiting for next rotation':'Start the station to see the play queue'));queue.append(empty);}
-  queue.append(el('small','All songs retained · upcoming tracks first; earlier tracks below.','queue-note'));
+  queue.append(el('small','Playback proceeds down the list. All songs stay visible.','queue-note'));
   const workspace=el('div',undefined,'studio-columns');workspace.append(stage,queue);root.append(workspace);return root;
 }
 // The metadata render is separate from the lightweight audio telemetry loop.
@@ -99,7 +102,7 @@ const instances=new WeakMap();
 const identity=d=>d?[d.assetId,d.playbackId,d.state,d.frames,d.waveform?.length??0]:null;
 function structuralKey(d){
   const s=d.studio;
-  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,d.playQueue,d.queueCycle,d.queueTruncated,d.configurationPending,d.configurationRevision,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,s.masterGainDb,s.musicFade],notice,noticeFailed]);
+  return JSON.stringify([d.connected,d.session,d.launchId,d.lifecycle,d.current,d.microphone,d.queued,d.blocked,d.playlist,d.playQueue,d.queueCycle,d.queueTruncated,d.configurationPending,d.configurationRevision,d.programmeMode,s&&[identity(s.current),identity(s.outgoing),identity(s.next),!!s.transition,!!s.skipPending,s.masterGainDb,s.musicFade],notice,noticeFailed]);
 }
 const deckIdentity=d=>d?JSON.stringify([d.assetId,d.playbackId,d.frames]):'null';
 function decksFor(s){return [s?.outgoing??s?.current,s?.outgoing?s.current:s?.next];}
@@ -158,7 +161,9 @@ export function renderPresenter(view,data,reload){
   if(previous?.root.isConnected&&previous.signature===signature){previous.apply(data.studio,data.connected);return;}
   const previousOpen=!!(previous?.root.isConnected&&previous.root.querySelector('.studio-advanced')?.open);
   const sameTrack=previous?.original?.current?.playbackId===data.studio?.current?.playbackId;
-  const scroll=previous?.root.isConnected&&sameTrack?(previous.root.querySelector('.studio-queue')?.scrollTop??0):0;
+  const oldList=previous?.root.isConnected?previous.root.querySelector('.studio-queue'):null,oldPlaying=oldList?.querySelector('.track-playing');
+  const follow=!!(oldList&&oldPlaying&&oldPlaying.offsetTop>=oldList.scrollTop&&oldPlaying.offsetTop<oldList.scrollTop+oldList.clientHeight);
+  const scroll=oldList?.scrollTop??0;
   previous?.stop?.();
   const root=el('div',undefined,'studio-root'),section=el('section',undefined,'studio-transport'),current=data.current,mic=data.microphone??{},life=data.lifecycle??{};
   const feedback=el('p',notice,noticeFailed?'bad studio-feedback':'muted studio-feedback');feedback.setAttribute('role','status');root.append(feedback);
@@ -171,11 +176,11 @@ export function renderPresenter(view,data,reload){
   }
   const phase=life.phase??(data.connected?'running':'stopped'),online=phase==='running'||phase==='external',pending=['starting','connecting','stopping'].includes(phase);
   const title={running:data.blocked?'Playout blocked':'On air locally',external:data.blocked?'Playout blocked':'On air locally',starting:'Starting station',connecting:'Connecting audio',stopping:'Stopping station',stopped:'Ready to go on air',failed:'Playout failed','recovery-required':'Recovery required'}[phase]??'Station status';
-  const indicator=el('span',online?(data.blocked?'Blocked':'Playing locally'):pending?title:phase==='stopped'?'Stopped':title,online&&!data.blocked?'air-state active':'air-state');
+  const indicator=el('span',online?(data.blocked?'Blocked':data.studio?.skipPending?'Skip pending · audio continues':'Playing locally'):pending?title:phase==='stopped'?'Stopped':title,online&&!data.blocked?'air-state active':'air-state');
   const status=el('div',undefined,'studio-status');status.append(indicator);
   if(life.configured===false){const link=el('a','Create a playlist','text-link');link.href='#playlists';status.append(link);}
   if(data.blocked||phase==='failed'||phase==='recovery-required'){const link=el('a','Station diagnostics','text-link');link.href='#station';status.append(link);}
-  const skip=button('Skip',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.title='Skip current song';skip.disabled=!data.connected||current?.kind!=='music'||data.studio?.phase!=='playing';
+  const skip=button('Skip',()=>void execute('skip',{playbackId:current.playbackId}));skip.className='player-skip';skip.dataset.icon='skip-forward';skip.title='Skip current song';skip.disabled=!data.connected||current?.kind!=='music'||data.studio?.phase!=='playing'||!!data.studio?.skipPending;if(data.studio?.skipPending)skip.textContent='Preparing next…';
   async function lifecycleCommand(action,body){
     if(root.dataset.presenterBusy)return;root.dataset.presenterBusy='true';
     const controls=[...root.querySelectorAll('button,input,select')],before=controls.map(b=>b.disabled);controls.forEach(b=>b.disabled=true);feedback.textContent=action==='station-start'?'Starting station…':'Stopping station…';
@@ -196,7 +201,7 @@ export function renderPresenter(view,data,reload){
 
   root.append(studioPanel(data,execute,section,extras,previousOpen));
   const note=el('p','Local playout · TikTok not connected','studio-local-note muted');root.append(note);
-  view.replaceChildren(root);const list=root.querySelector('.studio-queue');if(list)list.scrollTop=scroll;
+  view.replaceChildren(root);const list=root.querySelector('.studio-queue');if(list){list.scrollTop=scroll;if(!sameTrack&&follow)list.querySelector('.track-playing')?.scrollIntoView({block:'nearest'});}
   const instance={root,signature,session:data.session,connected:data.connected,original:data.studio,apply:(s,connected)=>updateTelemetry(root,data.studio,s,connected)};
   instances.set(view,instance);startLiveUpdates(view,instance,reload);
 }
