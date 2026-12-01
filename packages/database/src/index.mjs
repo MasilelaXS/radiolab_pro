@@ -169,6 +169,13 @@ export class RadioDatabase {
       return this.loadStation();
     });
   }
+  // A deferred read transaction gives a consistent snapshot without acquiring a writer lock.
+  configurationView() {
+    if(this.#inTransaction){const active=this.loadStation(),pending=this.loadPending();return {revision:active?.revision??0,activeConfig:active?.config,config:pending?.config??active?.config,pending:!!pending,editToken:pending?.editToken??null};}
+    this.#db.exec('BEGIN');this.#inTransaction=true;
+    try{const view=this.configurationView();this.#db.exec('COMMIT');return view;}
+    catch(error){this.#db.exec('ROLLBACK');throw error;}finally{this.#inTransaction=false;}
+  }
   configurationStamp() {
     const saved=this.#db.prepare('SELECT revision FROM station_config WHERE id=1').get();
     const pending=this.#db.prepare('SELECT body FROM pending_config WHERE id=1').get();

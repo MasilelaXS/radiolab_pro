@@ -66,6 +66,9 @@ export async function createHost(config, station) {
       if(req.url==='/api/v1/auth/session'&&['GET','HEAD'].includes(req.method))return json(200,{enabled:false,authenticated:true});
       if(req.url==='/login'||req.url==='/login.mjs')return send(404,'text/plain','Not found');
     }
+    if(req.method==='GET'&&url.pathname==='/api/v1/configuration-revision'&&station){
+      try{return json(200,{stamp:station.db.configurationStamp()});}catch{return json(503,{error:'Configuration unavailable'});}
+    }
     if(['GET','HEAD'].includes(req.method)&&url.pathname==='/api/v1/artwork'){
       try{const body=await artwork(url.searchParams.get('id'));return body?send(200,'image/jpeg',body):send(404,'text/plain','No embedded artwork');}catch{return send(404,'text/plain','No embedded artwork');}
     }

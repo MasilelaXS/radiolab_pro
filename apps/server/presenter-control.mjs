@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { configurationView } from './playlists.mjs';
 
 export class ControlError extends Error {
   constructor(status,message){super(message);this.status=status;}
@@ -51,14 +52,14 @@ export function presenterActions({live,controller,station,presenter,capture,sess
     const cp=db.loadAutomation?.()?.checkpoint??controller.status(),item=live.current;
     const studio=live.studioStatus?.()??null;
     if(studio)for(const key of ['current','outgoing','next'])if(studio[key])Object.assign(studio[key],asset(studio[key].assetId));
-    const saved=db.loadStation?.(),pending=db.loadPending?.(),desired=pending?.config??saved?.config;
+    const configuration=configurationView(db),desired=configuration.config,pending=configuration.pending;
     const playlistId=cp.playlistId??desired?.fallbackId??(desired?.playlists.length===1?desired.playlists[0].id:null);
-    const activePlaylist=saved?.config.playlists.find(p=>p.id===playlistId),playlist=desired?.playlists.find(p=>p.id===playlistId);
+    const activePlaylist=configuration.activeConfig?.playlists.find(p=>p.id===playlistId),playlist=desired?.playlists.find(p=>p.id===playlistId);
     const unavailable=new Set((db.quarantinedAssets?.()??[]).map(a=>a.assetId));
     const rows=fullPlaylistRows({playlist,activePlaylist,rotation:cp.rotation,studio,unavailable,pending:!!pending});
     const batch=db.getAssetsByIds?new Map(db.getAssetsByIds([...new Set(rows.map(row=>row.id))]).map(a=>[a.id,a])):null;
     const playQueue=rows.map(row=>{const a=batch?batch.get(row.id):db.getAsset(row.id);return {...row,title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});
-    return {connected:true,session,launchId,studio,playQueue,programmeMode:cp.key?.startsWith('fallback:')?'Fallback':cp.key?'Scheduled / continuing':'Standby',queueCycle:cp.rotation?.cycle??0,queueTruncated:false,configurationPending:!!pending,configurationRevision:saved?.revision??0,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
+    return {connected:true,session,launchId,studio,playQueue,programmeMode:cp.key?.startsWith('fallback:')?'Fallback':cp.key?'Scheduled / continuing':'Standby',queueCycle:cp.rotation?.cycle??0,queueTruncated:false,configurationPending:!!pending,configurationRevision:configuration.revision,playlist:playlist?{id:playlist.id,shuffle:playlist.shuffle,total:playlist.tracks.length}:null,current:item?{playbackId:item.playbackId,kind:item.kind,playlistId:item.playlistId,startedAt:item.startedAt,durationSeconds:item.durationSeconds,...asset(item.assetId)}:null,microphone:{available:micAvailable(),muted:presenter.muted,gainDb:presenter.micGainDb},queued:cp.manualJingles.map(id=>({id,...asset(id)})),blocked:!!cp.fault};
   }
   function command(body){
     check(body&&typeof body==='object'&&!Array.isArray(body)&&body.session===session,409,'Playout session changed. Refresh before sending commands.');

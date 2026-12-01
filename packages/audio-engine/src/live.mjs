@@ -128,7 +128,14 @@ export class LivePlayout {
   async run({signal=new AbortController().signal,maxItems=Infinity}={}){
     if(this.#running)throw Error('Playout already running');
     if(maxItems!==Infinity&&(!Number.isSafeInteger(maxItems)||maxItems<1))throw Error('Invalid item limit');
-    this.#running=true;this.#phase='preparing';let handled=0,active,prepared,job,prefetch,tailPrepared,position=0;
+    this.#running=true;this.#phase='preparing';let handled=0,active,prepared,job,prefetch,alternate,tailPrepared,position=0;
+    // A natural completion and a skip can lead to different policy candidates.
+    // Keep at most two speculative spools, selected by audio identity and revalidated on claim.
+    const selectPreparation=async candidate=>{
+      if(prefetch&&candidate&&samePreparation(prefetch.candidate,candidate)){prefetch.candidate=candidate;return;}
+      if(alternate&&candidate&&samePreparation(alternate.candidate,candidate)){const old=prefetch;prefetch=alternate;alternate=old;prefetch.candidate=candidate;return;}
+      await prefetch?.dispose();prefetch=candidate?this.#prepare(candidate,stop.signal):null;
+    };
     const stop=new AbortController();const abort=()=>stop.abort(signal.reason);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
     try {
       while(!stop.signal.aborted&&handled<maxItems){
@@ -136,14 +143,13 @@ export class LivePlayout {
           let candidate;
           // A faulted planner waits for operator repair. Ownership/storage faults stop output.
           const status=this.controller.status();
-          if(status.fault){this.#phase='blocked';await prefetch?.dispose();prefetch=null;this.#next=null;this.onEvent({type:'blocked',reason:status.fault});await this.#idle(this.retryMs,stop.signal);continue;}
+          if(status.fault){this.#phase='blocked';await prefetch?.dispose();await alternate?.dispose();prefetch=null;alternate=null;this.#next=null;this.onEvent({type:'blocked',reason:status.fault});await this.#idle(this.retryMs,stop.signal);continue;}
           // A speculative candidate has no journal side effects. Revalidate at claim.
+          // Check the actual boundary before waiting for a decode. Match either prepared candidate.
+          candidate=this.controller.preview(this.now(),prefetch?.candidate.seed??alternate?.candidate.seed);
+          await selectPreparation(candidate);
           job=prefetch;prefetch=null;
-          // A skip or a configuration edit may change the next eligible item.
-          // Check the actual boundary before waiting for a decode; preserve a matching spool.
-          candidate=this.controller.preview(this.now(),job?.candidate.seed);
-          if(job&&(!candidate||!samePreparation(job.candidate,candidate))){await job.dispose();job=null;}
-          if(job&&candidate)job.candidate=candidate;
+          await alternate?.dispose();alternate=null;
           if(!candidate){this.#phase='idle';this.#next=null;await this.#idle(this.retryMs,stop.signal,!status.owedJingle&&!status.introPending);continue;}
           job??=this.#prepare(candidate,stop.signal);this.#next=job;this.#phase='preparing';
           try{prepared=await this.#awaitPreparation(job,stop.signal);}
@@ -165,7 +171,15 @@ export class LivePlayout {
         if(handled+1<maxItems&&!stop.signal.aborted&&!this.#skip){
           const projectedEnd=new Date(playableEnd(active,prepared));
           const following=this.controller.previewFollowing(active.playbackId,projectedEnd,trimmedDuration(prepared));
-          if(following)prefetch=this.#prepare(following,stop.signal);this.#next=prefetch??null;
+          await selectPreparation(following);this.#next=prefetch??null;
+          // Prepare a different skip successor alongside the normal successor, only for music.
+          if(active.kind==='music'&&this.controller.previewAfterSkip){
+            const skipAt=new Date(Math.min(+projectedEnd,+this.now()+250));
+            const alternative=this.controller.previewAfterSkip(active.playbackId,skipAt,prefetch?.candidate.seed);
+            if(alternative&&(!prefetch||!samePreparation(prefetch.candidate,alternative))){
+              if(!alternate||!samePreparation(alternate.candidate,alternative)){await alternate?.dispose();alternate=this.#prepare(alternative,stop.signal);}
+            }else {await alternate?.dispose();alternate=null;}
+          }
         }
         const file=await open(prepared.path,'r');let pos=position,skipped=false,overlapped=false,skipStart=null,skipFrames=0,seeked=false,rendered=position,seekFade=false,skipChecked=false,lastCheck=0,stamp=this.controller.configurationStamp?.();
         const outgoing=active;
@@ -184,8 +198,7 @@ export class LivePlayout {
               const effective=Math.min(active.durationSeconds,(rendered+remaining)/SAMPLE_RATE);
               if(handled+1<maxItems&&!stop.signal.aborted){
                 const candidate=this.controller.previewFollowing(active.playbackId,new Date(Math.max(+this.now()+remaining/SAMPLE_RATE*1000,Date.parse(active.startedAt)+effective*1000)),effective,prefetch?.candidate.seed);
-                if(prefetch&&!samePreparation(prefetch.candidate,candidate)){await prefetch.dispose();prefetch=null;}
-                if(candidate){if(prefetch)prefetch.candidate=candidate;else prefetch=this.#prepare(candidate,stop.signal);}
+                await selectPreparation(candidate);
                 this.#next=prefetch??null;
               }
             }
@@ -201,8 +214,7 @@ export class LivePlayout {
                 const candidate=this.#skip&&this.controller.previewAfterSkip
                   ?this.controller.previewAfterSkip(active.playbackId,new Date(wall+Math.min(250,remain*1000)),prefetch?.candidate.seed)
                   :this.controller.previewFollowing(active.playbackId,new Date(Math.max(wall+remain*1000,Date.parse(active.startedAt)+(effective??active.durationSeconds)*1000)),effective,prefetch?.candidate.seed);
-                if(prefetch&&(!candidate||!samePreparation(prefetch.candidate,candidate))){await prefetch.dispose();prefetch=null;}
-                if(candidate){if(prefetch)prefetch.candidate=candidate;else prefetch=this.#prepare(candidate,stop.signal);}
+                await selectPreparation(candidate);
                 this.#next=prefetch??null;stamp=latest;skipChecked=this.#skip;overlap=0;
               }
             }
@@ -280,7 +292,7 @@ export class LivePlayout {
       if(active){this.controller.interrupt(active.playbackId,this.now());active=null;}
       throw error;
     } finally {
-      stop.abort();signal.removeEventListener('abort',abort);this.#current=null;this.#seek=null;this.#deck=null;this.#tail=null;this.#transition=null;this.#next=null;this.#meter=null;this.#phase='idle';this.#running=false;await job?.dispose();await prefetch?.dispose();await tailPrepared?.dispose();await prepared?.dispose();this.controller.release();
+      stop.abort();signal.removeEventListener('abort',abort);this.#current=null;this.#seek=null;this.#deck=null;this.#tail=null;this.#transition=null;this.#next=null;this.#meter=null;this.#phase='idle';this.#running=false;await job?.dispose();await prefetch?.dispose();await alternate?.dispose();await tailPrepared?.dispose();await prepared?.dispose();this.controller.release();
     }
   }
 }

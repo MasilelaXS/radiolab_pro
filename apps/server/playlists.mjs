@@ -8,8 +8,9 @@ const validIds=(ids,max)=>Array.isArray(ids)&&ids.length<=max&&ids.every(validId
 const cadence=n=>Number.isSafeInteger(n)&&n>=0&&n<=10000;
 const baseConfig=timezone=>({timezone,playlists:[],slots:[],generalJingles:[],campaigns:[],maxAdsPerBreak:2});
 export function configurationView(db){
-  const saved=db.loadStation(),pending=db.loadPending();
-  return {revision:saved?.revision??0,config:pending?.config??saved?.config,pending:!!pending,editToken:pending?.editToken??null};
+  if(db.configurationView)return db.configurationView();
+  const saved=db.loadStation?.(),pending=db.loadPending?.();
+  return {revision:saved?.revision??0,activeConfig:saved?.config,config:pending?.config??saved?.config,pending:!!pending,editToken:pending?.editToken??null};
 }
 export function playlistView(station,url,timezone){
   const db=station.db,desired=configurationView(db),cfg=desired.config??baseConfig(timezone);

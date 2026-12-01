@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdtemp, rm, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
-import { playlistView, mutatePlaylist, PlaylistError } from './playlists.mjs';
+import { playlistView, mutatePlaylist, PlaylistError, configurationView } from './playlists.mjs';
 import { scheduleView, mutateSchedule } from './schedule.mjs';
 import { jingleView, saveJingles } from './jingles.mjs';
 import { campaignView, mutateCampaign } from './campaigns.mjs';
@@ -53,10 +53,10 @@ export function createMediaRoutes(station,{repairAsset=repair,timezone='Africa/J
     if(url.pathname==='/api/v1/presenter'&&['GET','HEAD'].includes(req.method)){
       const state=presenter?await presenter.status():{connected:false,current:null,microphone:{available:false,muted:true,gainDb:0},queued:[],blocked:false};
       if(!state.connected){
-        const saved=station.db.loadStation?.(),pending=station.db.loadPending?.(),cfg=pending?.config??saved?.config;
+        const desired=configurationView(station.db),cfg=desired.config;
         const id=cfg?.fallbackId??(cfg?.playlists.length===1?cfg.playlists[0].id:null),p=cfg?.playlists.find(x=>x.id===id);
         if(p){const unavailable=new Set(station.db.quarantinedAssets().map(x=>x.assetId));state.playlist={id:p.id,shuffle:p.shuffle,total:p.tracks.length};state.playQueue=p.tracks.map(id=>{const a=station.db.getAsset(id);return {id,kind:'music',role:unavailable.has(id)?'unavailable':'waiting',title:a?.title??'Unavailable media',artist:a?.artist??'',durationSeconds:a?.durationSeconds??0};});}
-        state.configurationPending=!!pending;
+        state.configurationPending=desired.pending;state.configurationRevision=desired.revision;
       }
       return {status:200,body:{...state,...(lifecycle?{lifecycle:await lifecycle.status(state)}:{})}};
     }

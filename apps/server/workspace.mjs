@@ -1,3 +1,4 @@
+import { configurationView } from './playlists.mjs';
 // Read-only local operator projections. No filesystem paths or media hashes.
 function integer(query, key, fallback, min, max) {
   const value=query.get(key);
@@ -27,12 +28,12 @@ export function workspaceRoute(station, url, timezone, now=new Date()) {
     const rows=db.history(limit+1,offset);
     return {status:200,body:{timezone,items:rows.slice(0,limit).map(formatHistory),offset,hasMore:rows.length>limit}};
   }
-  const saved=db.loadStation(),config=saved?.config,pending=db.loadPending?.(),desired=pending?.config??config;
+  const saved=configurationView(db),config=saved.activeConfig,pending=saved.pending,desired=saved.config;
   const playlists=(desired?.playlists??[]).map(p=>({id:p.id,tracks:p.tracks.length,shuffle:p.shuffle,intro:title(p.introJingleId).title,generalEvery:p.jingles.generalEvery,specialEvery:p.jingles.specialEvery}));
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(p=>[p.type,p.value]));
   const date=[parts.year,parts.month,parts.day].join('-');
   const campaigns=station.adReport(date).map(r=>({...r,title:title(config.campaigns.find(c=>c.id===r.campaignId)?.assetId).title}));
-  if(path==='/api/v1/programming')return {status:200,body:{revision:saved?.revision??0,pending:!!pending,playlists,slots:desired?.slots??[],campaigns,date,fallbackId:desired?.fallbackId??null}};
+  if(path==='/api/v1/programming')return {status:200,body:{revision:saved?.revision??0,pending:!!pending,editToken:saved.editToken,playlists,slots:desired?.slots??[],campaigns,date,fallbackId:desired?.fallbackId??null}};
   const status=station.status(),state=db.loadAutomation();
   const active=state?.checkpoint?.outstanding;
   const current=active&&status.playbackOutstanding?{kind:active.kind,playlistId:active.playlistId,startedAt:active.startedAt,durationSeconds:active.durationSeconds,...title(active.assetId)}:null;
