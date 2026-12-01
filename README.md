@@ -41,3 +41,5 @@ The new [database and music library modules](docs/PERSISTENCE.md) provide local 
 For a real offline WAV preview of audio transitions, see [audio processing](docs/AUDIO.md). Continuous real-time playout and broadcasting are not yet implemented.
 
 For local real-time sequential playout, configure the station and run `npm run playout -- --listen` with FFplay installed. This is an actual station session, not an offline preview; use a separate data directory for auditioning. See [audio documentation](docs/AUDIO.md) for limitations and raw PCM output.
+
+Playlist edits commit immediately while playout continues. See [authoritative live configuration](docs/LIVE_PLAYLIST_EDITS.md) for rotation reconciliation and legacy pending configuration migration.

@@ -83,7 +83,7 @@ function studioPanel(data,execute,transport,extras,previousOpen){
   const queue=el('section',undefined,'studio-playlist'),p=data.playlist,qhead=el('div',undefined,'studio-section-head'),playlistTitle=el('div',undefined,'playlist-heading'),link=el('a','Edit playlist','text-link');link.href='#playlists';
   playlistTitle.append(el('h2',p?.id??'Play queue'),el('span',p?p.total+' songs · '+(data.queueCycle>1||p.shuffle?'Shuffled rotation':'Sequential rotation')+(data.programmeMode?' · '+data.programmeMode:''):'No playlist selected','playlist-count'));
   qhead.append(playlistTitle,link);queue.append(qhead);
-  if(data.configurationPending)queue.append(el('div','Changes saved · activate at the next safe playback boundary','playlist-pending'));
+  if(data.configurationPending)queue.append(el('div','Legacy configuration · awaiting protected playback boundary','playlist-pending'));
   const subtitle=el('div',undefined,'queue-heading');subtitle.append(el('span','#'),el('span','TITLE'),el('span','TIME'));queue.append(subtitle);
   const rows=data.playQueue??[];
   if(rows.length){const list=el('ol',undefined,'studio-queue');for(const [i,a] of rows.entries()){

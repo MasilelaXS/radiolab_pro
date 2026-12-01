@@ -22,7 +22,8 @@ const url=new URL('http://localhost/api/v1/playlists?id=Test');
 const edit=(s,p,revision,editToken=null)=>mutatePlaylist(s,'playlist-save',{revision,editToken,create:false,fallback:true,playlist:p},timezone);
 test('playlist editor, scheduler, studio and actual playout share the same revision while playing',async t=>{
  const {station:s,options,a,b,c,p}=await fixture(t);
- const worker=await openStation(options);t.after(()=>worker.close());
+ const worker=await openStation(options);
+ try{
  const controller=worker.createAutomation({now:at});
  const intro=controller.next(at),now=new Date(+at+4000);controller.finish(intro.playbackId,'completed',now);
  const song=controller.next(now);assert.equal(song.assetId,a);
@@ -42,6 +43,7 @@ test('playlist editor, scheduler, studio and actual playout share the same revis
  assert.equal(controller.claim(old,end),null);
  let next=controller.next(end);if(next.kind==='intro'){const after=new Date(+end+4000);controller.finish(next.playbackId,'completed',after);next=controller.next(after);}
  assert.equal(next.assetId,c);controller.interrupt(next.playbackId,new Date(next.startedAt));controller.release();
+ }finally{worker.close();}
 });
 test('stopped station applies edits immediately after a persisted controller has released ownership',async t=>{
  const {station:s,a,c,p}=await fixture(t);const controller=s.createAutomation({now:at});controller.release();
@@ -55,4 +57,18 @@ test('existing pending edits are promoted on startup without discarding them',as
  assert.ok(s.db.loadPending());const upgraded=await openStation(options);try{
  assert.equal(upgraded.db.loadPending(),null);assert.deepEqual(upgraded.db.loadStation().config.playlists[0].tracks,[a,c]);assert.equal(upgraded.db.loadAutomation().revision,2);
  }finally{upgraded.close();}
+});
+
+test('live addition and reorder update unplayed rotation without replaying consumed songs',async t=>{
+ const {station:s,a,b,c,p}=await fixture(t);
+ const controller=s.createAutomation({now:at});
+ const intro=controller.next(at),now=new Date(+at+4000);controller.finish(intro.playbackId,'completed',now);
+ const song=controller.next(now);assert.equal(song.assetId,a);
+ assert.deepEqual(edit(s,{...p,tracks:[a,c,b]},1),{pending:false,revision:2});
+ assert.deepEqual(controller.status().rotation.bag,[c,b]);assert.equal(controller.status().outstanding.assetId,a);
+ const end=new Date(+now+4000);controller.finish(song.playbackId,'completed',end);
+ const next=controller.next(end);assert.equal(next.assetId,c);
+ controller.finish(next.playbackId,'completed',new Date(+end+4000));
+ const last=controller.next(new Date(+end+4000));assert.equal(last.assetId,b);
+ controller.interrupt(last.playbackId,new Date(last.startedAt));controller.release();
 });

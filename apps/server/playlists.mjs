@@ -55,6 +55,6 @@ export function mutatePlaylist(station,action,body,timezone){
       if(body.fallback)cfg.fallbackId=p.id;else if(cfg.fallbackId===p.id)delete cfg.fallbackId;
     }
     try{const result=station.save(cfg,revision,body.editToken??null);return result.pending?{pending:true,revision:result.baseRevision}:{pending:false,revision:result.revision};}
-    catch(error){if(/Removing active playlist requires a fallback/.test(error.message))throw new PlaylistError(409,'The active playlist requires an alternative fallback.');if(/Every programme needs a post-ad jingle/.test(error.message))throw new PlaylistError(422,'Every playlist needs an eligible post-advert jingle when campaigns exist.');throw new PlaylistError(422,'Playlist configuration rejected. Check schedule, fallback and jingle requirements.');}
+    catch(error){if(/Cannot remove the active programme/.test(error.message))throw new PlaylistError(409,'The active programme cannot be deleted while audio or a mandatory jingle is outstanding. Edit its tracks instead.');if(/Removing active playlist requires a fallback/.test(error.message))throw new PlaylistError(409,'The active playlist requires an alternative fallback.');if(/Every programme needs a post-ad jingle/.test(error.message))throw new PlaylistError(422,'Every playlist needs an eligible post-advert jingle when campaigns exist.');throw new PlaylistError(422,'Playlist configuration rejected. Check schedule, fallback and jingle requirements.');}
   });
 }

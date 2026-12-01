@@ -52,14 +52,14 @@ function editor(data,onRefresh){
     const generalEvery=general.value===''?NaN:Number(general.value),specialCadence=specialEvery.value===''?NaN:Number(specialEvery.value);
     if(![generalEvery,specialCadence].every(n=>Number.isInteger(n)&&n>=0&&n<=10000)){ui.message('Enter a valid jingle frequency.',true);return;}
     busy=true;++serial;ui.busy(true);
-    try{const r=await write('playlist-save',{revision:data.revision,editToken:data.editToken,create:creating,fallback:fallback.input.checked,playlist:{id:name.value.trim(),tracks:tracks.map(a=>a.id),shuffle:shuffle.input.checked,introJingleId:intro.id,jingles:{generalEvery,specialEvery:specialCadence,specialIds:special.map(a=>a.id)}}});ui.changed();ui.message(r.pending?'Saved as pending configuration. It activates when the controller reaches a safe boundary.':'Playlist saved.');ui.content.inert=true;save.remove();}
+    try{const r=await write('playlist-save',{revision:data.revision,editToken:data.editToken,create:creating,fallback:fallback.input.checked,playlist:{id:name.value.trim(),tracks:tracks.map(a=>a.id),shuffle:shuffle.input.checked,introJingleId:intro.id,jingles:{generalEvery,specialEvery:specialCadence,specialIds:special.map(a=>a.id)}}});ui.changed();ui.message(r.pending?'Legacy configuration is waiting for a protected playback boundary.':'Playlist saved.');ui.content.inert=true;save.remove();}
     catch(e){ui.message(e.message,true);}finally{busy=false;ui.busy(false);}
   });ui.actions.prepend(save);
 }
 export function renderPlaylists(view,data,onRefresh){
   const section=el('div',undefined,'panel'),head=el('div',undefined,'filters');head.append(el('h2','Playlists'));
   const create=button('New playlist',()=>editor(data,onRefresh));create.disabled=false;head.append(create);section.append(head);
-  if(data.pending){const note=el('div',undefined,'panel');note.append(el('p','Latest saved changes are shown here. They take effect at the next safe playback boundary; you can continue editing.','warn'),button('Cancel pending change',()=>{
+  if(data.pending){const note=el('div',undefined,'panel');note.append(el('p','A legacy configuration is waiting for the active programme to finish. Normal playlist edits save immediately.','warn'),button('Cancel pending change',()=>{
     const ui=dialog('Cancel pending configuration','Discard the entire pending station configuration change, not just playlist changes.',onRefresh);const cancel=button('Discard pending change',async()=>{ui.busy(true);try{await write('playlist-cancel',{revision:data.pendingRevision,editToken:data.editToken});ui.changed();ui.message('Pending change cancelled.');cancel.remove();}catch(e){ui.message(e.message,true);}finally{ui.busy(false);}});ui.actions.prepend(cancel);
   }));section.append(note);}
   if(!data.playlists.length)section.append(el('p','No playlists yet. Select New playlist to import songs and an introduction directly.','muted'));
