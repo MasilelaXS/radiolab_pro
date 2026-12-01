@@ -28,7 +28,7 @@ const routes = new Map([
 ]);
 const headers = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
 };
@@ -70,7 +70,13 @@ export async function createHost(config, station) {
       try{return json(200,{stamp:station.db.configurationStamp()});}catch{return json(503,{error:'Configuration unavailable'});}
     }
     if(['GET','HEAD'].includes(req.method)&&url.pathname==='/api/v1/artwork'){
-      try{const body=await artwork(url.searchParams.get('id'));return body?send(200,'image/jpeg',body):send(404,'text/plain','No embedded artwork');}catch{return send(404,'text/plain','No embedded artwork');}
+      try{
+        const body=await artwork(url.searchParams.get('id'));
+        return body?send(200,'image/jpeg',body,{'Cache-Control':'private, max-age=86400'}):send(404,'text/plain','No embedded artwork',{'Cache-Control':'private, max-age=300'});
+      }catch(error){
+        console.warn('Artwork extraction failed:',error.message);
+        return send(503,'text/plain','Artwork temporarily unavailable',{'Retry-After':'2','Cache-Control':'no-store'});
+      }
     }
     if(req.method==='GET'&&url.pathname==='/api/v1/studio-telemetry'){
       return json(200,presenter?await presenter.telemetry():{connected:false,studio:null});
@@ -81,7 +87,7 @@ export async function createHost(config, station) {
     }catch{return json(503,{error:'Media service unavailable'});}
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
     if (req.url === '/api/v1/health') {
-      return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed', build: 'playlist-playback-r5' });
+      return json(200,{ status: 'ready', service: 'radiolab-pro', startedAt, timezone: config.timezone, engine: 'not-installed', build: 'playlist-playback-r6' });
     }
     if (req.url === '/api/v1/station/status' && station) {
       try { return json(200,station.status()); }

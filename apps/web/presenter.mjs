@@ -33,7 +33,31 @@ function paintWave(canvas,peaks,progress=0,style='blue'){
 function artwork(variant='',id=null){
   const art=el('div',undefined,'track-art '+variant);art.setAttribute('aria-hidden','true');
   const disc=el('div',undefined,'art-disc');disc.append(icon('music'));art.append(disc);
-  if(id){const img=el('img');img.alt='';img.decoding='async';img.hidden=true;img.addEventListener('load',()=>{img.hidden=false;disc.hidden=true;});img.addEventListener('error',()=>img.remove());img.src='/api/v1/artwork?'+new URLSearchParams({id});art.append(img);}return art;
+  if(id){
+    const img=el('img');img.alt='';img.decoding='async';img.hidden=true;art.append(img);
+    const url='/api/v1/artwork?'+new URLSearchParams({id});
+    const show=async(attempt=0)=>{
+      if(!art.isConnected)return;
+      let objectUrl;
+      try{
+        const response=await fetch(url,{signal:AbortSignal.timeout(30000)});
+        if(response.status===404){art.title='No embedded album artwork';return;}
+        if(!response.ok)throw Error('Artwork unavailable');
+        const blob=await response.blob();
+        if(!art.isConnected)return;
+        if(blob.type!=='image/jpeg'||!blob.size)throw Error('Invalid artwork response');
+        objectUrl=URL.createObjectURL(blob);
+        img.src=objectUrl;await img.decode();
+        if(art.isConnected){img.hidden=false;disc.hidden=true;art.title='Embedded album artwork';}
+      }catch{
+        img.hidden=true;disc.hidden=false;
+        if(attempt<2&&art.isConnected)setTimeout(()=>void show(attempt+1),2000*(attempt+1));
+        else art.title='Embedded artwork could not be loaded';
+      }finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+    };
+    // The deck is assembled off-DOM; start after it has been attached.
+    queueMicrotask(()=>void show());
+  }return art;
 }
 function deck(label,d,rate,style,execute=null){
   const p=el('section',undefined,'studio-deck '+(style==='gold'?'deck-next':'deck-primary')),seconds=(d?.position??0)/rate,total=(d?.frames??0)/rate;
