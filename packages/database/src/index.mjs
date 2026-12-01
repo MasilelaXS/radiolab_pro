@@ -169,6 +169,11 @@ export class RadioDatabase {
       return this.loadStation();
     });
   }
+  configurationStamp() {
+    const saved=this.#db.prepare('SELECT revision FROM station_config WHERE id=1').get();
+    const pending=this.#db.prepare('SELECT body FROM pending_config WHERE id=1').get();
+    return String(saved?.revision??0)+':'+(pending?createHash('sha256').update(pending.body).digest('hex'):'');
+  }
   loadPending() {
     const row=this.#db.prepare('SELECT baseRevision,body FROM pending_config WHERE id=1').get();
     return row?{baseRevision:row.baseRevision,editToken:createHash('sha256').update(row.body).digest('hex'),config:{...JSON.parse(row.body),assets:this.#engineAssets()}}:null;

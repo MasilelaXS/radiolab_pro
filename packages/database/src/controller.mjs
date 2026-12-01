@@ -120,8 +120,7 @@ export class PersistentAutomation {
     return result;
   }
   configurationStamp(){
-    const saved=this.#db.loadStation(),pending=this.#db.loadPending();
-    return String(saved?.revision??0)+':'+(pending?.editToken??'');
+    return this.#db.configurationStamp();
   }
   claim(preview,now=new Date()) {
     if(!preview||!Number.isInteger(preview.seed)||!preview.item)throw Error('Invalid preparation');

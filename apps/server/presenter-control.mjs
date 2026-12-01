@@ -31,7 +31,7 @@ export function fullPlaylistRows({playlist,activePlaylist,rotation,studio,unavai
   const remaining=new Set(rotation?.bag??[]),current=studio?.current,outgoing=studio?.outgoing,next=studio?.next;
   // Persist the entire cycle order in the engine checkpoint; do not move played songs.
   const order=rotation?.cycle&&rotation.order?.length?rotation.order:rotation?.cycle
-    ?[...members.filter(id=>!remaining.has(id)&&id!==rotation.last),...(rotation.last?[rotation.last]:[]),...remaining]:members;
+    ?[...(activePlaylist?.tracks??members).filter(id=>!remaining.has(id)&&id!==rotation.last),...(rotation.last?[rotation.last]:[]),...remaining]:members;
   const ids=[...new Set([...order.filter(id=>memberSet.has(id)),...members])];
   return ids.map(id=>{
     const role=outgoing?.assetId===id&&outgoing.kind==='music'?'outgoing':

@@ -41,16 +41,17 @@ function deck(label,d,rate,style,execute=null){
   details.append(el('div',label,'eyebrow'),el('h2',d?.title??'No audio loaded'),el('p',[d?.artist,d?.kind].filter(Boolean).join(' · ')||'Waiting for audio','muted'));
   heading.append(artwork(style==='gold'?'next-art':'',d?.kind==='music'?d.assetId:null),details);if(d?.title)details.title=d.title;
   const graph=wave(d?.waveform,total?Math.min(1,seconds/total):0,style);p.append(heading,graph);
-  if(execute&&d?.kind==='music'&&d.playbackId&&d.state==='playing'&&total>0){
-    const seek=el('input',undefined,'seek-control');seek.type='range';seek.min='0';seek.max=String(Math.max(0,total-1/rate));seek.step='0.1';seek.value=String(seconds);seek.setAttribute('aria-label','Seek current song');seek.title='Drag to seek';
+  if(style==='blue'&&d?.kind==='music'&&d.playbackId&&total>0){
+    const canSeek=!!execute&&d.state==='playing';
+    const seek=el('input',undefined,'seek-control');seek.type='range';seek.min='0';seek.max=String(Math.max(0,Math.floor((total-1/rate)*10)/10));seek.step='0.1';seek.value=String(seconds);seek.setAttribute('aria-label','Seek current song');seek.disabled=!canSeek;seek.title=canSeek?'Drag to seek':'Seeking unavailable during transition';
     const target=()=>Math.min(Number(seek.max),Math.max(0,Number(seek.value)));
     seek.addEventListener('pointerdown',()=>{seek.dataset.editing='true';});
     seek.addEventListener('pointercancel',()=>{delete seek.dataset.editing;});
     seek.addEventListener('pointerup',()=>{delete seek.dataset.editing;});
     seek.addEventListener('input',()=>{seek.dataset.editing='true';seek.setAttribute('aria-valuetext',clock(target()));paintWave(graph,d.waveform,target()/total,style);});
-    seek.addEventListener('change',()=>{delete seek.dataset.editing;void execute('seek',{playbackId:d.playbackId,seconds:target()});});
+    seek.addEventListener('change',()=>{delete seek.dataset.editing;if(canSeek)void execute('seek',{playbackId:d.playbackId,seconds:target()});});
     seek.addEventListener('blur',()=>{delete seek.dataset.editing;});
-    graph.classList.add('seekable');graph.title='Click the waveform to seek';graph.addEventListener('click',event=>{const rect=graph.getBoundingClientRect();const seconds=Math.min(Number(seek.max),Math.max(0,(event.clientX-rect.left)/rect.width*total));void execute('seek',{playbackId:d.playbackId,seconds});});
+    if(canSeek){graph.classList.add('seekable');graph.title='Click the waveform to seek';graph.addEventListener('click',event=>{const rect=graph.getBoundingClientRect();const seconds=Math.min(Number(seek.max),Math.max(0,(event.clientX-rect.left)/rect.width*total));void execute('seek',{playbackId:d.playbackId,seconds});});}
     p.append(seek);
   }
   const time=el('div',undefined,'studio-times');time.append(el('strong',clock(seconds)),el('span',total?'−'+clock(Math.max(0,total-seconds))+' remaining':'—','muted'));if(d?.trimmedFrames){time.title='Silence trimmed: '+(d.trimmedFrames/rate).toFixed(1)+' s';}p.append(time);if(style==='gold'&&d?.state==='fading in')p.classList.add('is-incoming');
